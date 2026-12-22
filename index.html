@@ -683,7 +683,9 @@ window.ZIMURGO_CONFIG = {
   function onChg(e) {
     var el = e.target.closest('[data-c]'); if (!el || !C[el.dataset.c]) return;
     if (el.dataset.c === 'fq') { if (e.type !== 'input') return; clearTimeout(qt); qt = setTimeout(function () { C.fq(el); }, 220); return; }
-    if (e.type === 'input') return; C[el.dataset.c](el);
+    if (e.type === 'input') return;
+    if (el.type === 'date' && el.value) { var yr = +el.value.slice(0, 4); if (!(yr >= 2000 && yr <= 2100)) return; }
+    C[el.dataset.c](el);
   }
   document.addEventListener('change', onChg); document.addEventListener('input', onChg);
   document.addEventListener('submit', function (e) {
