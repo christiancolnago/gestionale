@@ -462,6 +462,8 @@ window.ZIMURGO_CONFIG = {
   function pFatt() {
     var t = tiso(), list = invFiltered(), tot = list.reduce(function (s, f) { return s + Number(f.amount); }, 0);
     var opt = function (v, l) { return '<option value="' + v + '"' + (S.f.st === v ? ' selected' : '') + '>' + l + '</option>'; };
+    var nP = (S.d.invoices || []).filter(function (f) { return f.status === 'da_pagare'; }).length, nA = (S.d.invoices || []).length;
+    var tabsF = '<div class="tabs"><button class="' + (S.f.st === 'da_pagare' ? 'on' : '') + '" data-a="ftab" data-v="da_pagare">Da pagare (' + nP + ')</button><button class="' + (S.f.st === 'tutte' ? 'on' : '') + '" data-a="ftab" data-v="tutte">Archivio · tutte (' + nA + ')</button></div>';
     var tools = '<div class="tools"><input id="q" placeholder="Cerca fornitore, numero, note…" value="' + esc(S.f.q) + '" data-c="fq" style="min-width:240px"><select data-c="fst">' + opt('da_pagare', 'Da pagare') + opt('scadute', 'Scadute') + opt('senza', 'Senza scadenza') + opt('pagata', 'Pagate') + opt('tutte', 'Tutte') + '</select><span class="muted">' + list.length + ' fatture · totale <b class="num">' + eur(tot) + '</b></span></div>';
     var body = list.map(function (f) {
       var late = f.status === 'da_pagare' && f.due && f.due < t;
@@ -470,8 +472,8 @@ window.ZIMURGO_CONFIG = {
         '<td class="r num">' + eur(f.amount) + '</td><td><select data-c="inv" data-f="status" data-id="' + f.id + '"><option value="da_pagare"' + (f.status === 'da_pagare' ? ' selected' : '') + '>Da pagare</option><option value="pagata"' + (f.status === 'pagata' ? ' selected' : '') + '>Pagata</option></select></td>' +
         '<td><input type="date" data-c="inv" data-f="due" data-id="' + f.id + '" value="' + (f.due || '') + '" class="' + (f.status === 'da_pagare' && !f.due ? 'miss' : '') + '"></td><td>' + cat + '</td><td style="max-width:220px;overflow:hidden;text-overflow:ellipsis" title="' + esc(f.notes) + '">' + esc(f.notes) + '</td><td><button class="btn sm" data-a="editInv" data-id="' + f.id + '">Modifica</button></td></tr>';
     }).join('') || '<tr><td colspan="10" class="empty">Nessuna fattura con questi filtri.</td></tr>';
-    return head('Fatture passive', 'Le fatture da pagare con scadenza entrano nel cashflow. Quelle senza scadenza sono evidenziate in giallo.',
-      '<button class="btn" data-a="import">Importa da Sistemi</button><button class="btn pri" data-a="newInv">+ Nuova fattura</button>') + tools +
+    return head('Fatture passive', 'Da pagare: solo le fatture ancora aperte. Archivio: tutte, anche quelle già pagate (restano qui per sempre e un nuovo import non le ricarica). Senza scadenza = cella gialla.',
+      '<button class="btn" data-a="import">Importa da Sistemi</button><button class="btn pri" data-a="newInv">+ Nuova fattura</button>') + tabsF + tools +
       '<div class="tw"><table><thead><tr><th>Data</th><th>Fornitore</th><th>N.</th><th></th><th class="r">Importo</th><th>Stato</th><th>Scadenza</th><th>Categoria</th><th>Note</th><th></th></tr></thead><tbody>' + body + '</tbody></table></div>';
   }
   function invFields(f) {
@@ -617,6 +619,7 @@ window.ZIMURGO_CONFIG = {
   /* ---------- azioni ---------- */
   var A = {
     go: function (el) { S.page = el.dataset.p; if (el.dataset.st) S.f.st = el.dataset.st; render(); window.scrollTo(0, 0); },
+    ftab: function (el) { S.f.st = el.dataset.v; render(); },
     range: function (el) { S.cfRange = +el.dataset.n; render(); },
     day: function (el) {
       var items = S.res.items[el.dataset.d] || [];
