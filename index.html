@@ -71,6 +71,12 @@ td input[type=date]{padding:4px 6px;font-size:13px}td input.miss{background:var(
 .banner{overflow-wrap:anywhere}
 @media (max-width:860px){.cols,.cols2,.form{grid-template-columns:minmax(0,1fr)}.it{flex-wrap:wrap;gap:4px 10px}.it>*{min-width:0;overflow-wrap:anywhere}}
 
+.chips{display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,1fr));gap:6px;margin-top:6px}
+.chip{display:flex;flex-direction:column;align-items:center;gap:1px;padding:7px 2px;border-radius:9px;border:1px solid transparent;cursor:pointer;font-size:12.5px;color:var(--text)}
+.chip span{font-size:10.5px;opacity:.75}.chip.good{background:var(--good-bg);color:var(--good)}.chip.warn{background:var(--warn-bg);color:var(--warn)}.chip.bad{background:var(--bad-bg);color:var(--bad)}.chip.sel{border-color:var(--text);box-shadow:0 0 0 2px var(--surface) inset}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:middle}.dot.good{background:var(--good)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
+.tools label{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--muted);font-weight:600}
+
 </style>
 </head>
 <body>
@@ -275,7 +281,7 @@ window.ZIMURGO_CONFIG = {
   var TABLES = ['settings', 'accounts', 'invoices', 'fixed_costs', 'scheduled_payments', 'income_overrides', 'withdrawals', 'import_registry', 'members'];
   var CATS = ['Alimentari', 'Bevande', 'Utenze', 'Manutenzione', 'Personale', 'Altro'];
   var DEF = { nome: 'Zimurgo', buffer: 700, orizzonte: 60, incasso: 300, chiusura: 'Martedì', socio1: 'Socio 1', socio2: 'Socio 2', obiettivo: 1500 };
-  var S = { sb: null, user: null, ok: false, page: 'home', d: {}, res: null, sim: 0, cfRange: 90, f: { q: '', st: 'da_pagare' }, rf: { all: false }, online: true, deferred: false };
+  var S = { sb: null, user: null, ok: false, page: 'home', d: {}, res: null, sim: 0, cfRange: 90, f: { q: '', st: 'da_pagare' }, rf: { all: false }, sa: { amount: 2000, rate: 1, gap: 30, pick: 0 }, online: true, deferred: false };
   var root = document.getElementById('root');
 
   /* ---------- utilità ---------- */
@@ -383,9 +389,9 @@ window.ZIMURGO_CONFIG = {
       '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(buffer) + '" y2="' + y(buffer) + '" stroke="var(--warn)" stroke-dasharray="5 4"/>' +
       '<path d="' + area + '" fill="var(--accent)" opacity=".10"/><path d="' + path + '" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>' + neg + '</svg>';
   }
-  var ICON = { home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', flow: 'M3 17l6-6 4 4 8-9M15 6h6v6', cal: 'M4 5h16v15H4zM4 10h16M9 3v4M15 3v4', doc: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7', rep: 'M4 12a8 8 0 0 1 14-5l2-2v6h-6l2.5-2.5A5 5 0 1 0 17 14M4 12', fix: 'M3 10l9-6 9 6M5 10v9h14v-9M9 19v-5h6v5', user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0', cart: 'M3 4h3l2 12h10l2-8H7M10 20h.01M17 20h.01', bank: 'M3 9l9-5 9 5M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18', gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-2-4-2 1-2-1-1-2h-4l-1 2-2 1-2-1-2 4 2 1v2l-2 1 2 4 2-1 2 1 1 2h4l1-2 2-1 2 1 2-4-2-1z' };
+  var ICON = { home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', flow: 'M3 17l6-6 4 4 8-9M15 6h6v6', cal: 'M4 5h16v15H4zM4 10h16M9 3v4M15 3v4', doc: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7', rep: 'M4 12a8 8 0 0 1 14-5l2-2v6h-6l2.5-2.5A5 5 0 1 0 17 14M4 12', fix: 'M3 10l9-6 9 6M5 10v9h14v-9M9 19v-5h6v5', user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0', cart: 'M3 4h3l2 12h10l2-8H7M10 20h.01M17 20h.01', calc: 'M5 3h14v18H5zM8 7h8M8 12h2M12 12h2M8 16h2M12 16h2', bank: 'M3 9l9-5 9 5M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18', gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-2-4-2 1-2-1-1-2h-4l-1 2-2 1-2-1-2 4 2 1v2l-2 1 2 4 2-1 2 1 1 2h4l1-2 2-1 2 1 2-4-2-1z' };
   function ico(k) { return '<svg viewBox="0 0 24 24"><path d="' + ICON[k] + '"/></svg>'; }
-  var PAGES = [['home', 'Panoramica', 'home'], ['flow', 'Cashflow', 'flow'], ['cal', 'Scadenzario', 'cal'], ['fatt', 'Fatture', 'doc'], ['ric', 'Pagamenti ricorrenti', 'rep'], ['fissi', 'Costi fissi', 'fix'], ['soci', 'Prelievi soci', 'user'], ['acq', 'Budget acquisti', 'cart'], ['banca', 'Banca e cassa', 'bank'], ['imp', 'Impostazioni', 'gear']];
+  var PAGES = [['home', 'Panoramica', 'home'], ['flow', 'Cashflow', 'flow'], ['cal', 'Scadenzario', 'cal'], ['fatt', 'Fatture', 'doc'], ['ric', 'Pagamenti ricorrenti', 'rep'], ['fissi', 'Costi fissi', 'fix'], ['soci', 'Prelievi soci', 'user'], ['acq', 'Budget acquisti', 'cart'], ['sa', 'Simulatore acquisto', 'calc'], ['banca', 'Banca e cassa', 'bank'], ['imp', 'Impostazioni', 'gear']];
 
   /* ---------- pagine ---------- */
   function head(t, sub, actions) { return '<div class="head"><div><h1>' + esc(t) + '</h1>' + (sub ? '<p>' + sub + '</p>' : '') + '</div><div class="actions">' + (actions || '') + '</div></div>'; }
@@ -584,6 +590,50 @@ window.ZIMURGO_CONFIG = {
       '<div class="head"><div><h2>Storico prelievi effettuati</h2><p class="muted" style="margin:4px 0 0">' + esc(s.socio1) + ': <b class="num">' + eur(P.p1) + '</b> · ' + esc(s.socio2) + ': <b class="num">' + eur(P.p2) + '</b> · ' + bal + '</p></div><button class="btn pri" data-a="newW">+ Registra prelievo</button></div>' +
       '<div class="tw"><table><thead><tr><th>Data</th><th>Socio</th><th class="r">Importo</th><th>Note</th><th></th></tr></thead><tbody>' + hist + '</tbody></table></div>';
   }
+
+  /* ---------- simulatore acquisto anticipato ---------- */
+  function simAcq(A, R, G) {
+    var rows = S.res.rows, n = rows.length, buf = S.res.buffer, part = A / R, out = [];
+    for (var k = 0; k < n; k++) {
+      var mn = Infinity, at = 0, beyond = false;
+      for (var m = 0; m < R; m++) if (k + m * G >= n) beyond = true;
+      for (var j = 0; j < n; j++) {
+        var cnt = 0; for (var m2 = 0; m2 < R; m2++) if (k + m2 * G <= j) cnt++;
+        var v = rows[j].end - part * cnt; if (v < mn) { mn = v; at = j; }
+      }
+      var cap = Infinity; for (var j2 = k; j2 < n; j2++) if (rows[j2].end < cap) cap = rows[j2].end;
+      out.push({ k: k, row: rows[k], min: mn, minAt: rows[at], ok: mn >= buf, pos: mn >= 0, beyond: beyond, cap: Math.max(0, cap - buf) });
+    }
+    return out;
+  }
+  function pSa() {
+    var a = S.sa, A = Math.max(0, Number(a.amount) || 0), R = Math.min(12, Math.max(1, Math.round(a.rate) || 1)), G = Math.min(120, Math.max(1, Math.round(a.gap) || 30));
+    var buf = S.res.buffer, base = S.res.minima.d90, res = A > 0 ? simAcq(A, R, G) : [];
+    var inp = function (n, l, v, extra) { return '<label>' + l + '<input type="number" data-c="sa" data-f="' + n + '" value="' + v + '" ' + (extra || '') + ' style="width:130px"></label>'; };
+    var form = '<div class="card" style="margin-bottom:16px"><div class="tools" style="margin:0;gap:18px">' + inp('amount', 'Importo totale (€)', a.amount, 'min="0" step="50"') + inp('rate', 'In quante rate', a.rate, 'min="1" max="12" step="1"') + inp('gap', 'Giorni tra una rata e l\'altra', a.gap, 'min="1" max="120" step="1"') + '</div>' +
+      '<p class="muted" style="margin:10px 0 0">Prova ogni data dei prossimi ' + S.res.rows.length + ' giorni come giorno del primo pagamento. Margine di sicurezza: ' + eur(buf) + ' (da Impostazioni).</p></div>';
+    var noDue = (S.d.invoices || []).filter(function (f) { return f.status === 'da_pagare' && !f.due; }), noDueTot = noDue.reduce(function (t, f) { return t + Number(f.amount); }, 0);
+    var warn = (noDue.length ? '<div class="banner warn">' + (noDue.length === 1 ? '1 fattura da pagare non ha la scadenza' : noDue.length + ' fatture da pagare non hanno la scadenza') + ' (' + eur(noDueTot) + '): non ' + (noDue.length === 1 ? 'è' : 'sono') + ' nel cashflow, quindi il risultato può essere più ottimistico del reale. Inserisci le scadenze in Fatture.</div>' : '') +
+      '<div class="banner" style="background:var(--accent-soft);color:var(--text)">Gli incassi sono la stima fissa delle Impostazioni (' + eur(sett().incasso) + ' al giorno, chiuso il ' + esc(sett().chiusura) + ') e quelli modificati a mano nel Cashflow. Il risultato è affidabile quanto questa stima.</div>';
+    if (!A) return head('Simulatore acquisto anticipato', 'Quando puoi pagare un acquisto senza scendere sotto il margine di sicurezza.') + form + warn + '<div class="card empty">Inserisci un importo per iniziare.</div>';
+    var first = res.filter(function (x) { return x.ok; })[0], best = res.slice().sort(function (x, y) { return y.min - x.min || x.k - y.k; })[0];
+    var allBad = !first, nowCap = Math.max(0, base.value - buf);
+    var pick = res[Math.min(a.pick || 0, res.length - 1)];
+    var kpis = '<div class="grid kpis">' +
+      kpi('Primo giorno possibile', first ? fd(first.row.iso) : 'Nessuno', first ? (first.k === 0 ? 'oggi stesso' : 'tra ' + first.k + ' giorni') : 'in nessuna data resti sopra ' + eur(buf), first ? 'good' : 'bad') +
+      kpi('Data con il saldo minimo più alto', fd(best.row.iso), 'saldo minimo ' + eur(best.min) + ' il ' + fd(best.minAt.iso), '') +
+      kpi('Importo massimo oggi', eur(nowCap), 'pagando tutto subito, restando sopra il margine', '') + '</div>';
+    var chips = '<div class="chips">' + res.map(function (x) {
+      var c = x.ok ? 'good' : (x.pos ? 'warn' : 'bad');
+      return '<button class="chip ' + c + (x.k === (a.pick || 0) ? ' sel' : '') + '" data-a="sapick" data-k="' + x.k + '" title="Saldo minimo dopo il pagamento: ' + eur(x.min) + '"><b>' + fd(x.row.iso).slice(0, 5) + '</b><span>' + x.row.weekday.slice(0, 3) + '</span></button>';
+    }).join('') + '</div><p class="muted" style="margin:8px 0 14px"><span class="dot good"></span> resti sopra il margine &nbsp; <span class="dot warn"></span> sotto il margine ma sopra zero &nbsp; <span class="dot bad"></span> saldo negativo. Tocca una data per i dettagli.</p>';
+    var calls = pick.ok ? 'Pagando il <b>' + fd(pick.row.iso) + '</b> il saldo più basso sarà <b>' + eur(pick.min) + '</b> il ' + fd(pick.minAt.iso) + ': sopra il margine di sicurezza.' : (pick.pos ? 'Pagando il <b>' + fd(pick.row.iso) + '</b> il saldo scende a <b>' + eur(pick.min) + '</b> il ' + fd(pick.minAt.iso) + ', sotto il margine di ' + eur(buf) + ' ma sopra zero.' : 'Pagando il <b>' + fd(pick.row.iso) + '</b> il saldo va a <b>' + eur(pick.min) + '</b> il ' + fd(pick.minAt.iso) + ': sei sotto zero.');
+    var detail = '<div class="card"><h3 style="margin:0 0 8px">' + fd(pick.row.iso) + ' · ' + esc(pick.row.weekday) + '</h3><p style="margin:0 0 6px">' + calls + '</p>' +
+      '<p class="muted" style="margin:0">Importo massimo pagabile in un\'unica soluzione quel giorno: <b class="num">' + eur(pick.cap) + '</b>' + (R > 1 ? ' · ' + R + ' rate da ' + eur(A / R) + ' ogni ' + G + ' giorni' : '') + '.' + (pick.beyond ? ' Alcune rate cadono oltre l\'orizzonte di ' + S.res.rows.length + ' giorni e non sono considerate.' : '') + '</p></div>';
+    var msg = allBad ? '<div class="banner bad">Con questo importo non c\'è nessuna data in cui resti sopra il margine. Prova con meno rate più distanziate, un importo più basso o aspetta nuovi incassi.</div>' : '';
+    return head('Simulatore acquisto anticipato', 'Quando puoi pagare un acquisto senza scendere sotto il margine di sicurezza.') + form + warn + msg + kpis + chips + detail;
+  }
+
   function pAcq() {
     var r = S.res, rows = r.weeks.map(function (w) {
       return '<tr><td>Sett. ' + w.n + '</td><td>' + fds(w.from) + ' – ' + fds(w.to) + '</td><td class="r num">' + eur0(w.startBal) + '</td><td class="r num">' + eur0(w.income) + '</td><td class="r num">' + eur0(w.invoices) + '</td><td class="r num">' + eur0(w.costs) + '</td><td class="r num">' + eur0(w.endBal) + '</td><td class="r num"><b>' + eur0(w.budget) + '</b></td></tr>';
@@ -619,6 +669,7 @@ window.ZIMURGO_CONFIG = {
   /* ---------- azioni ---------- */
   var A = {
     go: function (el) { S.page = el.dataset.p; if (el.dataset.st) S.f.st = el.dataset.st; render(); window.scrollTo(0, 0); },
+    sapick: function (el) { S.sa.pick = +el.dataset.k; render(); },
     ftab: function (el) { S.f.st = el.dataset.v; render(); },
     range: function (el) { S.cfRange = +el.dataset.n; render(); },
     day: function (el) {
@@ -672,6 +723,7 @@ window.ZIMURGO_CONFIG = {
     fst: function (el) { S.f.st = el.value; render(); },
     rall: function (el) { S.rf.all = el.checked; render(); },
     sim: function (el) { S.sim = Math.max(0, Number(el.value) || 0); recompute(); render(); },
+    sa: function (el) { S.sa[el.dataset.f] = Number(el.value) || 0; if (el.dataset.f === 'amount' || el.dataset.f === 'rate' || el.dataset.f === 'gap') S.sa.pick = S.sa.pick || 0; render(); },
     isel: function (el) { S.imp.sel[+el.dataset.i] = el.checked; paintImport(); },
     inv: function (el) { var v = el.value; if (el.dataset.f === 'due' || el.dataset.f === 'category') v = v || null; save('invoices', el.dataset.id, (function (o) { o[el.dataset.f] = v; return o; })({})); },
     sch: function (el) { var o = {}; o[el.dataset.f] = el.dataset.f === 'paid' ? el.checked : el.value; save('scheduled_payments', el.dataset.id, o); },
@@ -694,7 +746,7 @@ window.ZIMURGO_CONFIG = {
   });
 
   /* ---------- shell, login, avvio ---------- */
-  var PAGEFN = { home: pHome, flow: pFlow, cal: pCal, fatt: pFatt, ric: pRic, fissi: pFissi, soci: pSoci, acq: pAcq, banca: pBanca, imp: pImp };
+  var PAGEFN = { home: pHome, flow: pFlow, cal: pCal, fatt: pFatt, ric: pRic, fissi: pFissi, soci: pSoci, acq: pAcq, sa: pSa, banca: pBanca, imp: pImp };
   function render() {
     if (!S.ok) return;
     var y = window.scrollY, ae = document.activeElement, keep = ae && ae.id === 'q' ? ae.selectionStart : null;
