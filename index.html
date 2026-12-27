@@ -77,6 +77,10 @@ td input[type=date]{padding:4px 6px;font-size:13px}td input.miss{background:var(
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;vertical-align:middle}.dot.good{background:var(--good)}.dot.warn{background:var(--warn)}.dot.bad{background:var(--bad)}
 .tools label{display:flex;flex-direction:column;gap:3px;font-size:12.5px;color:var(--muted);font-weight:600}
 
+.chartwrap{position:relative;touch-action:pan-y;-webkit-user-select:none;user-select:none}
+.ctip{position:absolute;z-index:5;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;box-shadow:0 6px 22px rgba(0,0,0,.25);white-space:nowrap;line-height:1.5}
+.ctip[hidden]{display:none}
+
 </style>
 </head>
 <body>
@@ -325,6 +329,25 @@ window.ZIMURGO_CONFIG = {
     if (document.getElementById('modal') || (a && /INPUT|SELECT|TEXTAREA/.test(a.tagName) && root.contains(a) && a.id !== 'q')) { S.deferred = true; return; }
     S.deferred = false; render();
   }
+  /* tooltip sul grafico (mouse e touch) */
+  (function () {
+    function show(e) {
+      var wrap = e.target.closest && e.target.closest('.chartwrap'); if (!wrap) return hideTip();
+      var svg = wrap.querySelector('svg'), tip = wrap.querySelector('.ctip'), g = wrap.querySelector('.cg'), d = wrap.querySelector('.cd');
+      var pts = wrap._pts || (wrap._pts = JSON.parse(wrap.dataset.pts)), W = +wrap.dataset.w, rect = svg.getBoundingClientRect();
+      var vx = (e.clientX - rect.left) / rect.width * W, best = 0, bd = 1e9;
+      pts.forEach(function (q, i) { var dd = Math.abs(q[5] - vx); if (dd < bd) { bd = dd; best = i; } });
+      var q = pts[best], k = rect.width / W;
+      g.setAttribute('x1', q[5]); g.setAttribute('x2', q[5]); g.setAttribute('visibility', 'visible'); d.setAttribute('cx', q[5]); d.setAttribute('cy', q[6]); d.setAttribute('visibility', 'visible');
+      tip.innerHTML = '<b>' + fd(q[0]) + ' · ' + esc(q[1]) + '</b><div>Saldo <b class="num" style="color:' + (q[2] < 0 ? 'var(--bad)' : 'inherit') + '">' + eur(q[2]) + '</b></div><div class="muted">Incassi ' + eur(q[3]) + '</div><div class="muted">Uscite ' + eur(q[4]) + '</div>';
+      tip.hidden = false;
+      var left = q[5] * k + 12, tw = tip.offsetWidth; if (left + tw > rect.width) left = q[5] * k - tw - 12; if (left < 0) left = 0;
+      tip.style.left = left + 'px'; tip.style.top = Math.max(0, Math.min(q[6] * k - 20, rect.height - tip.offsetHeight)) + 'px';
+    }
+    function hideTip() { document.querySelectorAll('.chartwrap .ctip').forEach(function (t) { t.hidden = true; }); document.querySelectorAll('.chartwrap .cg,.chartwrap .cd').forEach(function (t) { t.setAttribute('visibility', 'hidden'); }); }
+    document.addEventListener('pointermove', show); document.addEventListener('pointerdown', show);
+    document.addEventListener('pointerup', function (e) { if (e.pointerType !== 'mouse') setTimeout(hideTip, 1800); });
+  })();
   document.addEventListener('focusout', function () { if (S.deferred) setTimeout(function () { if (!document.getElementById('modal')) softRender(); }, 120); });
   function subscribe() {
     S.sb.channel('zimurgo').on('postgres_changes', { event: '*', schema: 'public' }, function (p) { refresh(p.table); })
@@ -384,10 +407,12 @@ window.ZIMURGO_CONFIG = {
     for (var k = 0; k <= ticks; k++) { var v = mn + (mx - mn) * k / ticks; g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)"/><text x="' + (L - 8) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + Math.round(v).toLocaleString('it-IT') + '</text>'; }
     for (var i = 0; i < rows.length; i += Math.ceil(rows.length / 8)) g += '<text x="' + x(i) + '" y="' + (H - 6) + '" text-anchor="middle">' + fds(rows[i].date) + '</text>';
     var neg = rows.filter(function (r) { return r.end < 0; }).map(function (r) { return '<circle cx="' + x(r.i) + '" cy="' + y(r.end) + '" r="3" fill="var(--bad)"/>'; }).join('');
-    return '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Saldo previsto">' + g +
+    var pts = rows.map(function (r, i) { return [r.iso, r.weekday, Math.round(r.end * 100) / 100, Math.round(r.income * 100) / 100, Math.round((r.costs + r.invoices) * 100) / 100, Math.round(x(i) * 10) / 10, Math.round(y(r.end) * 10) / 10]; });
+    return '<div class="chartwrap" data-w="' + W + '" data-h="' + H + '" data-pts=\'' + JSON.stringify(pts).replace(/'/g, '') + '\'><div class="ctip" hidden></div><svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Saldo previsto">' + g +
+      '<line class="cg" x1="0" x2="0" y1="' + T + '" y2="' + (H - B) + '" stroke="var(--muted)" stroke-dasharray="3 3" visibility="hidden"/><circle class="cd" r="5" fill="var(--accent)" stroke="var(--surface)" stroke-width="2" visibility="hidden"/>' +
       '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="var(--bad)" stroke-width="1"/>' +
       '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(buffer) + '" y2="' + y(buffer) + '" stroke="var(--warn)" stroke-dasharray="5 4"/>' +
-      '<path d="' + area + '" fill="var(--accent)" opacity=".10"/><path d="' + path + '" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>' + neg + '</svg>';
+      '<path d="' + area + '" fill="var(--accent)" opacity=".10"/><path d="' + path + '" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>' + neg + '</svg></div>';
   }
   var ICON = { home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', flow: 'M3 17l6-6 4 4 8-9M15 6h6v6', cal: 'M4 5h16v15H4zM4 10h16M9 3v4M15 3v4', doc: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7', rep: 'M4 12a8 8 0 0 1 14-5l2-2v6h-6l2.5-2.5A5 5 0 1 0 17 14M4 12', fix: 'M3 10l9-6 9 6M5 10v9h14v-9M9 19v-5h6v5', user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0', cart: 'M3 4h3l2 12h10l2-8H7M10 20h.01M17 20h.01', calc: 'M5 3h14v18H5zM8 7h8M8 12h2M12 12h2M8 16h2M12 16h2', bank: 'M3 9l9-5 9 5M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18', gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-2-4-2 1-2-1-1-2h-4l-1 2-2 1-2-1-2 4 2 1v2l-2 1 2 4 2-1 2 1 1 2h4l1-2 2-1 2 1 2-4-2-1z' };
   function ico(k) { return '<svg viewBox="0 0 24 24"><path d="' + ICON[k] + '"/></svg>'; }
