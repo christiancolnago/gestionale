@@ -110,7 +110,7 @@ window.ZIMURGO_CONFIG = {
     var bankBalance = 0, cashBalance = 0;
     (inp.accounts || []).forEach(function (a) { if (kindOf(a) === 'cassa') cashBalance += num(a.balance); else bankBalance += num(a.balance); });
     var liquidity = bankBalance;   // il cashflow degli acquisti usa solo la banca
-    var quotaRaw = S.quota_contanti; var quota = Math.min(100, Math.max(0, quotaRaw === undefined || quotaRaw === null || quotaRaw === '' ? 50 : num(quotaRaw))) / 100;
+    var quotaRaw = S.quota_contanti; var quota = Math.min(100, Math.max(0, quotaRaw === undefined || quotaRaw === null || quotaRaw === '' ? 0 : num(quotaRaw))) / 100;
     var fondo = Math.max(0, num(S.fondo_cassa));
     var todayIso = iso(today);
     var items = {};      // iso -> [{kind,label,amount,id,late,origDue}]
@@ -284,7 +284,7 @@ window.ZIMURGO_CONFIG = {
   var E = window.Engine, IMP = window.Importer;
   var TABLES = ['settings', 'accounts', 'invoices', 'fixed_costs', 'scheduled_payments', 'income_overrides', 'withdrawals', 'import_registry', 'members'];
   var CATS = ['Alimentari', 'Bevande', 'Utenze', 'Manutenzione', 'Personale', 'Altro'];
-  var DEF = { nome: 'Zimurgo', buffer: 700, orizzonte: 60, incasso: 300, chiusura: 'Martedì', socio1: 'Socio 1', socio2: 'Socio 2', obiettivo: 1500, quota_contanti: 50, fondo_cassa: 0 };
+  var DEF = { nome: 'Zimurgo', buffer: 700, orizzonte: 60, incasso: 300, chiusura: 'Martedì', socio1: 'Socio 1', socio2: 'Socio 2', obiettivo: 1500, quota_contanti: 0, fondo_cassa: 0 };
   var S = { sb: null, user: null, ok: false, page: 'home', d: {}, res: null, sim: 0, cfRange: 90, f: { q: '', st: 'da_pagare' }, rf: { all: false }, sa: { amount: 2000, rate: 1, gap: 30, pick: 0 }, online: true, deferred: false };
   var root = document.getElementById('root');
 
@@ -455,14 +455,14 @@ window.ZIMURGO_CONFIG = {
   function pFlow() {
     var r = S.res, rows = r.rows.slice(0, S.cfRange);
     var tabs = [30, 60, 90].map(function (n) { return '<button class="' + (S.cfRange === n ? 'on' : '') + '" data-a="range" data-n="' + n + '">' + n + ' giorni</button>'; }).join('');
-    var t = '<div class="tw"><table><thead><tr><th>Data</th><th>Giorno</th><th class="r">Saldo banca iniziale</th><th class="r">Incassi POS in banca</th><th class="r">Costi fissi e ricorrenti</th><th class="r">Fatture</th><th class="r">Saldo banca finale</th><th>Stato</th><th class="r">Contanti incassati</th><th class="r">Cassa a fine giorno</th></tr></thead><tbody>' +
+    var t = '<div class="tw"><table><thead><tr><th>Data</th><th>Giorno</th><th class="r">Saldo banca iniziale</th><th class="r">Incassi previsti</th><th class="r">Costi fissi e ricorrenti</th><th class="r">Fatture</th><th class="r">Saldo banca finale</th><th>Stato</th></tr></thead><tbody>' +
       rows.map(function (x) {
         var k = x.state === 'Negativo' ? 'bad' : (x.state === 'Sotto buffer' ? 'warn' : 'good');
         return '<tr class="' + (x.i === 0 ? 'today' : '') + '"><td><a href="#" data-a="day" data-d="' + x.iso + '">' + fd(x.iso) + '</a></td><td>' + x.weekday + '</td><td class="r num">' + eur(x.start) + '</td>' +
           '<td class="r num"><a href="#" data-a="ovr" data-d="' + x.iso + '" title="Clic per modificare">' + eur(x.income) + '</a>' + (x.manualIncome ? ' ' + pill('manuale', 'acc') : '') + '</td>' +
-          '<td class="r num">' + (x.costs ? eur(x.costs) : '–') + '</td><td class="r num">' + (x.invoices ? eur(x.invoices) : '–') + '</td><td class="r num"><b>' + eur(x.end) + '</b></td><td>' + pill(x.state, k) + '</td><td class="r num">' + eur(x.cashIncome) + '</td><td class="r num">' + eur(x.cashEnd) + '</td></tr>';
+          '<td class="r num">' + (x.costs ? eur(x.costs) : '–') + '</td><td class="r num">' + (x.invoices ? eur(x.invoices) : '–') + '</td><td class="r num"><b>' + eur(x.end) + '</b></td><td>' + pill(x.state, k) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
-    return head('Cashflow previsionale', 'Saldo della banca giorno per giorno (acquisti, fatture, tasse); i contanti incassati vanno in cassa e servono per i prelievi dei soci. Clicca su un incasso per modificarlo, o su una data per vedere i dettagli.') + '<div class="card" style="margin-bottom:16px">' + lineChart(rows, r.buffer) + '</div><div class="tabs">' + tabs + '</div>' + t;
+    return head('Cashflow previsionale', 'Saldo della banca giorno per giorno (incassi, acquisti, fatture, tasse). I contanti in cassa sono separati e servono solo per i prelievi dei soci. Clicca su un incasso per modificarlo, o su una data per vedere i dettagli.') + '<div class="card" style="margin-bottom:16px">' + lineChart(rows, r.buffer) + '</div><div class="tabs">' + tabs + '</div>' + t;
   }
 
   function pCal() {
@@ -609,7 +609,7 @@ window.ZIMURGO_CONFIG = {
     var hist = byKey(S.d.withdrawals || [], 'day').reverse().map(function (w) {
       return '<tr><td class="num">' + fd(w.day) + '</td><td>' + esc(w.partner) + '</td><td class="r num">' + eur(w.amount) + '</td><td>' + esc(w.notes) + '</td><td><button class="btn sm danger" data-a="delW" data-id="' + w.id + '">Elimina</button></td></tr>';
     }).join('') || '<tr><td colspan="5" class="empty">Nessun prelievo registrato.</td></tr>';
-    return head('Prelievi soci', 'I prelievi dei soci escono solo dalla cassa contanti (' + eur(r.cashBalance) + ' oggi), alimentata dalla quota di incassi in contanti (' + Math.round(r.quota * 100) + '%).' + (r.fondo ? ' Fondo cassa da lasciare: ' + eur0(r.fondo) + '.' : '') + '') + '<div class="grid kpis">' + cards + '</div>' +
+    return head('Prelievi soci', 'I prelievi dei soci escono solo dalla cassa contanti (' + eur(r.cashBalance) + ' oggi). Se versi contanti in banca, aggiorna i due saldi in Banca e cassa.' + (r.fondo ? ' Fondo cassa da lasciare: ' + eur0(r.fondo) + '.' : '') + '') + '<div class="grid kpis">' + cards + '</div>' +
       '<div class="card" style="margin-bottom:16px"><h2>Simulatore di prelievo</h2><label>Importo che vuoi prelevare oggi (€) <input type="number" step="0.01" min="0" value="' + (sim || '') + '" data-c="sim" style="width:160px;margin-left:8px"></label>' + simMsg + '</div>' +
       '<div class="card" style="margin-bottom:16px"><h2>Piano a tranche settimanali (obiettivo ' + eur0(s.obiettivo) + '/mese a testa)</h2><div class="tw"><table><thead><tr><th>Settimana</th><th>Periodo</th><th class="r">Contanti disponibili da qui</th><th class="r">Già allocato</th><th class="r">Tranche</th><th class="r">A testa</th><th class="r">Cumulato</th><th class="center">Mese</th><th class="r">Obiettivo cumulato</th><th>Stato</th></tr></thead><tbody>' + plan + '</tbody></table></div><p class="muted" style="margin-bottom:0">' + (r.firstTranche ? 'Prima tranche possibile: <b>' + fd(E.iso(r.firstTranche.from)) + '</b>, ' + eur(r.firstTranche.tranche) + '.' : 'Nessuna tranche possibile nei prossimi 90 giorni con i contanti previsti.') + '  I prelievi non toccano il conto in banca: il budget acquisti resta separato.</p></div>' +
       '<div class="head"><div><h2>Storico prelievi effettuati</h2><p class="muted" style="margin:4px 0 0">' + esc(s.socio1) + ': <b class="num">' + eur(P.p1) + '</b> · ' + esc(s.socio2) + ': <b class="num">' + eur(P.p2) + '</b> · ' + bal + '</p></div><button class="btn pri" data-a="newW">+ Registra prelievo</button></div>' +
@@ -639,7 +639,7 @@ window.ZIMURGO_CONFIG = {
       '<p class="muted" style="margin:10px 0 0">Prova ogni data dei prossimi ' + S.res.rows.length + ' giorni come giorno del primo pagamento. Margine di sicurezza: ' + eur(buf) + ' (da Impostazioni).</p></div>';
     var noDue = (S.d.invoices || []).filter(function (f) { return f.status === 'da_pagare' && !f.due; }), noDueTot = noDue.reduce(function (t, f) { return t + Number(f.amount); }, 0);
     var warn = (noDue.length ? '<div class="banner warn">' + (noDue.length === 1 ? '1 fattura da pagare non ha la scadenza' : noDue.length + ' fatture da pagare non hanno la scadenza') + ' (' + eur(noDueTot) + '): non ' + (noDue.length === 1 ? 'è' : 'sono') + ' nel cashflow, quindi il risultato può essere più ottimistico del reale. Inserisci le scadenze in Fatture.</div>' : '') +
-      '<div class="banner" style="background:var(--accent-soft);color:var(--text)">Si usa solo il conto in banca. Entra in banca la quota POS degli incassi (' + Math.round((1 - S.res.quota) * 100) + '% di ' + eur(sett().incasso) + ' al giorno, chiuso il ' + esc(sett().chiusura) + ') più le modifiche manuali nel Cashflow. Il risultato è affidabile quanto questa stima.</div>';
+      '<div class="banner" style="background:var(--accent-soft);color:var(--text)">Si usa solo il conto in banca. Gli incassi sono la stima delle Impostazioni (' + eur(sett().incasso) + ' al giorno, chiuso il ' + esc(sett().chiusura) + ') più le modifiche manuali nel Cashflow. Il risultato è affidabile quanto questa stima.</div>';
     if (!A) return head('Simulatore acquisto anticipato', 'Quando puoi pagare un acquisto senza scendere sotto il margine di sicurezza.') + form + warn + '<div class="card empty">Inserisci un importo per iniziare.</div>';
     var first = res.filter(function (x) { return x.ok; })[0], best = res.slice().sort(function (x, y) { return y.min - x.min || x.k - y.k; })[0];
     var allBad = !first, nowCap = Math.max(0, base.value - buf);
@@ -686,7 +686,7 @@ window.ZIMURGO_CONFIG = {
     return head('Impostazioni', 'Parametri condivisi: li vede e li modifica chiunque abbia accesso.') +
       '<div class="grid cols2"><div class="card"><h2>Parametri</h2><form class="form" id="sf">' + f('nome', 'Nome attività', s.nome) + f('buffer', 'Buffer di sicurezza (€)', s.buffer, 'number') + f('orizzonte', 'Orizzonte prelievi (giorni, max 90)', s.orizzonte, 'number', ' min="1" max="90"') +
       f('incasso', 'Incasso medio giornaliero previsto (€)', s.incasso, 'number') + '<label>Giorno di chiusura<select name="chiusura">' + days.map(function (d) { return '<option' + (d === s.chiusura ? ' selected' : '') + '>' + d + '</option>'; }).join('') + '<option' + (s.chiusura === 'Nessuno' ? ' selected' : '') + '>Nessuno</option></select></label>' +
-      f('quota_contanti', 'Quota incassi in contanti (%) — il resto è POS e va in banca', s.quota_contanti, 'number', ' min="0" max="100"') + f('fondo_cassa', 'Fondo cassa da non prelevare (€)', s.fondo_cassa, 'number') + f('obiettivo', 'Obiettivo prelievo a testa, al mese (€)', s.obiettivo, 'number') + f('socio1', 'Nome socio 1', s.socio1) + f('socio2', 'Nome socio 2', s.socio2) + '<div class="full bar"><button class="btn pri">Salva impostazioni</button></div></form></div>' +
+      f('fondo_cassa', 'Fondo cassa da non prelevare (€)', s.fondo_cassa, 'number') + f('obiettivo', 'Obiettivo prelievo a testa, al mese (€)', s.obiettivo, 'number') + f('socio1', 'Nome socio 1', s.socio1) + f('socio2', 'Nome socio 2', s.socio2) + '<div class="full bar"><button class="btn pri">Salva impostazioni</button></div></form></div>' +
       '<div class="grid"><div class="card"><h2>Utenti con accesso</h2><div class="list">' + users + '</div><form class="tools" id="mf2" style="margin:14px 0 0"><input name="email" type="email" placeholder="email@esempio.it" required style="flex:1"><button class="btn">Aggiungi</button></form><p class="muted" style="margin:8px 0 0">La persona crea il proprio account dalla pagina di accesso usando questa email.</p></div>' +
       '<div class="card"><h2>Backup e account</h2><p class="muted" style="margin-top:0">Scarica una copia di tutti i dati in un file.</p><div class="actions"><button class="btn" data-a="backup">Scarica backup (JSON)</button><button class="btn" data-a="logout">Esci (' + esc(uid()) + ')</button></div></div></div></div>';
   }
@@ -766,7 +766,7 @@ window.ZIMURGO_CONFIG = {
   }
   document.addEventListener('change', onChg); document.addEventListener('input', onChg);
   document.addEventListener('submit', function (e) {
-    if (e.target.id === 'sf') { e.preventDefault(); var o = {}, fd2 = new FormData(e.target); fd2.forEach(function (v, k) { o[k] = ['buffer', 'orizzonte', 'incasso', 'obiettivo', 'quota_contanti', 'fondo_cassa'].indexOf(k) >= 0 ? Number(v) : v; }); saveSettings(o); }
+    if (e.target.id === 'sf') { e.preventDefault(); var o = {}, fd2 = new FormData(e.target); fd2.forEach(function (v, k) { o[k] = ['buffer', 'orizzonte', 'incasso', 'obiettivo', 'fondo_cassa'].indexOf(k) >= 0 ? Number(v) : v; }); saveSettings(o); }
     if (e.target.id === 'mf2') { e.preventDefault(); var em = e.target.elements.email.value.trim().toLowerCase(); db('members').insert({ email: em }).then(function (r) { ok(r, 'Accesso aggiunto'); return loadTable('members'); }).then(function () { recompute(); render(); }); }
   });
 
