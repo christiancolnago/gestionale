@@ -109,6 +109,14 @@ window.ZIMURGO_CONFIG = {
     var overrides = inp.overrides || {};
     var bankBalance = 0, cashBalance = 0;
     (inp.accounts || []).forEach(function (a) { if (kindOf(a) === 'cassa') cashBalance += num(a.balance); else bankBalance += num(a.balance); });
+    // pagamenti già fatti ma non ancora visibili nel saldo della banca (pagati dopo la data del saldo)
+    var bankRef = null; (inp.accounts || []).forEach(function (a) { if (kindOf(a) !== 'cassa' && a.updated_on && (!bankRef || a.updated_on > bankRef)) bankRef = a.updated_on; });
+    var bankReported = bankBalance, pendPaid = 0, pendList = [], todayIso0 = iso(inp.today);
+    if (bankRef) {
+      (inp.invoices || []).forEach(function (f) { if (f.status === 'pagata' && f.paid_on && f.paid_on > bankRef && f.paid_on <= todayIso0) { pendPaid += num(f.amount); pendList.push({ label: f.supplier, amount: num(f.amount), day: f.paid_on }); } });
+      (inp.scheduled || []).forEach(function (p) { if (p.paid && p.paid_on && p.paid_on > bankRef && p.paid_on <= todayIso0) { pendPaid += num(p.amount); pendList.push({ label: p.description, amount: num(p.amount), day: p.paid_on }); } });
+    }
+    bankBalance -= pendPaid;
     var liquidity = bankBalance;   // il cashflow degli acquisti usa solo la banca
     var quotaRaw = S.quota_contanti; var quota = Math.min(100, Math.max(0, quotaRaw === undefined || quotaRaw === null || quotaRaw === '' ? 0 : num(quotaRaw))) / 100;
     var fondo = Math.max(0, num(S.fondo_cassa));
@@ -200,7 +208,7 @@ window.ZIMURGO_CONFIG = {
     var byPartner = {}; (inp.withdrawals || []).forEach(function (x) { byPartner[x.partner] = (byPartner[x.partner] || 0) + num(x.amount); });
     var p1 = byPartner[S.socio1] || 0, p2 = byPartner[S.socio2] || 0;
     return { rows: rows, items: items, liquidity: liquidity, buffer: buffer, minima: minima, weeks: weeks, firstTranche: firstTranche,
-      budgetToday: Math.max(0, minima.d90.value - buffer), bankBalance: bankBalance, cashBalance: cashBalance, quota: quota, fondo: fondo, cash: cashInfo, simulated: simulated, invSummary: invSummary, schSummary: schSummary, fixedMonthly: fixedMonthly,
+      budgetToday: Math.max(0, minima.d90.value - buffer), bankBalance: bankBalance, bankReported: bankReported, pendingPaid: pendPaid, pendingList: pendList, bankRef: bankRef, cashBalance: cashBalance, quota: quota, fondo: fondo, cash: cashInfo, simulated: simulated, invSummary: invSummary, schSummary: schSummary, fixedMonthly: fixedMonthly,
       partners: { p1: p1, p2: p2, diff: p1 - p2, total: p1 + p2 } };
   }
   var api = { kindOf: kindOf, compute: compute, iso: iso, parse: parse, addDays: addDays, DAYS: DAYS, r2: r2 };
@@ -282,10 +290,10 @@ window.ZIMURGO_CONFIG = {
   'use strict';
   var CFG = window.ZIMURGO_CONFIG || {};
   var E = window.Engine, IMP = window.Importer;
-  var TABLES = ['settings', 'accounts', 'invoices', 'fixed_costs', 'scheduled_payments', 'income_overrides', 'withdrawals', 'import_registry', 'members'];
+  var TABLES = ['settings', 'accounts', 'invoices', 'fixed_costs', 'scheduled_payments', 'income_overrides', 'withdrawals', 'import_registry', 'members', 'balance_history'];
   var CATS = ['Alimentari', 'Bevande', 'Utenze', 'Manutenzione', 'Personale', 'Altro'];
   var DEF = { nome: 'Zimurgo', buffer: 700, orizzonte: 60, incasso: 300, chiusura: 'Martedì', socio1: 'Socio 1', socio2: 'Socio 2', obiettivo: 1500, quota_contanti: 0, fondo_cassa: 0 };
-  var S = { sb: null, user: null, ok: false, page: 'home', d: {}, res: null, sim: 0, cfRange: 90, f: { q: '', st: 'da_pagare' }, rf: { all: false }, sa: { amount: 2000, rate: 1, gap: 30, pick: 0 }, online: true, deferred: false };
+  var S = { sb: null, user: null, ok: false, page: 'home', d: {}, res: null, sim: 0, cfRange: 90, f: { q: '', st: 'da_pagare' }, rf: { all: false }, sto: { range: 24 }, sa: { amount: 2000, rate: 1, gap: 30, pick: 0 }, online: true, deferred: false };
   var root = document.getElementById('root');
 
   /* ---------- utilità ---------- */
@@ -316,6 +324,17 @@ window.ZIMURGO_CONFIG = {
     });
   }
   function loadAll() { return Promise.all(TABLES.map(loadTable)); }
+  /* storico saldi: una foto per conto e per giorno (giorno = 'aggiornato il' del conto) */
+  var snapBusy = false;
+  function snap() {
+    if (snapBusy || !S.sb) return; var H = S.d.balance_history || [], rows = [];
+    (S.d.accounts || []).forEach(function (a) {
+      var day = a.updated_on || tiso(), ex = H.filter(function (h) { return h.day === day && h.account_name === a.name; })[0];
+      if (!ex || Number(ex.balance) !== Number(a.balance) || ex.kind !== E.kindOf(a)) rows.push({ day: day, account_id: a.id, account_name: a.name, kind: E.kindOf(a), balance: Number(a.balance) || 0 });
+    });
+    if (!rows.length) return; snapBusy = true;
+    db('balance_history').upsert(rows, { onConflict: 'day,account_name' }).then(function (r) { snapBusy = false; if (r.error) return; return loadTable('balance_history').then(function () { if (S.page === 'sto') render(); }); }, function () { snapBusy = false; });
+  }
   var pending = {}, timer = null;
   function refresh(t) {
     pending[t] = 1; clearTimeout(timer);
@@ -357,10 +376,16 @@ window.ZIMURGO_CONFIG = {
   function ok(r, msg) { if (r.error) { toast('Errore: ' + r.error.message); throw r.error; } if (msg) toast(msg); return r; }
   function save(t, id, patch, localKey) {
     var arr = S.d[t] || [], row = arr.filter(function (x) { return x[localKey || 'id'] === id; })[0];
+    if (t === 'invoices' || t === 'scheduled_payments') {
+      var isPaid = t === 'invoices' ? patch.status === 'pagata' : patch.paid === true, isOpen = t === 'invoices' ? patch.status === 'da_pagare' : patch.paid === false;
+      if ('paid_on' in patch && !patch.paid_on) patch.paid_on = null;
+      if (isPaid && !patch.paid_on && !(row && row.paid_on)) patch.paid_on = tiso();
+      if (isOpen) patch.paid_on = null;
+    }
     if (row) Object.assign(row, patch); recompute(); render();
-    return db(t).update(patch).eq(localKey || 'id', id).then(function (r) { ok(r); refresh(t); });
+    return db(t).update(patch).eq(localKey || 'id', id).then(function (r) { ok(r); refresh(t); if (t === 'accounts') snap(); });
   }
-  function insert(t, rows) { return db(t).insert(rows).then(function (r) { ok(r); return loadTable(t).then(function () { recompute(); render(); }); }); }
+  function insert(t, rows) { return db(t).insert(rows).then(function (r) { ok(r); return loadTable(t).then(function () { recompute(); render(); if (t === 'accounts') snap(); }); }); }
   function remove(t, id, key) { return db(t).delete().eq(key || 'id', id).then(function (r) { ok(r, 'Eliminato'); return loadTable(t).then(function () { recompute(); render(); }); }); }
   function saveSettings(patch) {
     var data = Object.assign({}, sett(), patch);
@@ -414,9 +439,9 @@ window.ZIMURGO_CONFIG = {
       '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(buffer) + '" y2="' + y(buffer) + '" stroke="var(--warn)" stroke-dasharray="5 4"/>' +
       '<path d="' + area + '" fill="var(--accent)" opacity=".10"/><path d="' + path + '" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linejoin="round"/>' + neg + '</svg></div>';
   }
-  var ICON = { home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', flow: 'M3 17l6-6 4 4 8-9M15 6h6v6', cal: 'M4 5h16v15H4zM4 10h16M9 3v4M15 3v4', doc: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7', rep: 'M4 12a8 8 0 0 1 14-5l2-2v6h-6l2.5-2.5A5 5 0 1 0 17 14M4 12', fix: 'M3 10l9-6 9 6M5 10v9h14v-9M9 19v-5h6v5', user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0', cart: 'M3 4h3l2 12h10l2-8H7M10 20h.01M17 20h.01', calc: 'M5 3h14v18H5zM8 7h8M8 12h2M12 12h2M8 16h2M12 16h2', bank: 'M3 9l9-5 9 5M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18', gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-2-4-2 1-2-1-1-2h-4l-1 2-2 1-2-1-2 4 2 1v2l-2 1 2 4 2-1 2 1 1 2h4l1-2 2-1 2 1 2-4-2-1z' };
+  var ICON = { rep2: 'M4 20V10M10 20V4M16 20v-8M22 20H2', home: 'M3 11l9-8 9 8M5 10v10h5v-6h4v6h5V10', flow: 'M3 17l6-6 4 4 8-9M15 6h6v6', cal: 'M4 5h16v15H4zM4 10h16M9 3v4M15 3v4', doc: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h7', rep: 'M4 12a8 8 0 0 1 14-5l2-2v6h-6l2.5-2.5A5 5 0 1 0 17 14M4 12', fix: 'M3 10l9-6 9 6M5 10v9h14v-9M9 19v-5h6v5', user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0', cart: 'M3 4h3l2 12h10l2-8H7M10 20h.01M17 20h.01', calc: 'M5 3h14v18H5zM8 7h8M8 12h2M12 12h2M8 16h2M12 16h2', bank: 'M3 9l9-5 9 5M5 10v8M10 10v8M14 10v8M19 10v8M3 20h18', gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19 12l2-1-2-4-2 1-2-1-1-2h-4l-1 2-2 1-2-1-2 4 2 1v2l-2 1 2 4 2-1 2 1 1 2h4l1-2 2-1 2 1 2-4-2-1z' };
   function ico(k) { return '<svg viewBox="0 0 24 24"><path d="' + ICON[k] + '"/></svg>'; }
-  var PAGES = [['home', 'Panoramica', 'home'], ['flow', 'Cashflow', 'flow'], ['cal', 'Scadenzario', 'cal'], ['fatt', 'Fatture', 'doc'], ['ric', 'Pagamenti ricorrenti', 'rep'], ['fissi', 'Costi fissi', 'fix'], ['soci', 'Prelievi soci', 'user'], ['acq', 'Budget acquisti', 'cart'], ['sa', 'Simulatore acquisto', 'calc'], ['banca', 'Banca e cassa', 'bank'], ['imp', 'Impostazioni', 'gear']];
+  var PAGES = [['home', 'Panoramica', 'home'], ['flow', 'Cashflow', 'flow'], ['cal', 'Scadenzario', 'cal'], ['fatt', 'Fatture', 'doc'], ['ric', 'Pagamenti ricorrenti', 'rep'], ['fissi', 'Costi fissi', 'fix'], ['soci', 'Prelievi soci', 'user'], ['acq', 'Budget acquisti', 'cart'], ['sa', 'Simulatore acquisto', 'calc'], ['banca', 'Banca e cassa', 'bank'], ['sto', 'Storico saldi', 'rep2'], ['imp', 'Impostazioni', 'gear']];
 
   /* ---------- pagine ---------- */
   function head(t, sub, actions) { return '<div class="head"><div><h1>' + esc(t) + '</h1>' + (sub ? '<p>' + sub + '</p>' : '') + '</div><div class="actions">' + (actions || '') + '</div></div>'; }
@@ -427,13 +452,19 @@ window.ZIMURGO_CONFIG = {
   }
   var KIND = { fattura: ['Fattura', 'acc'], ricorrente: ['Ricorrente', 'warn'], fisso: ['Costo fisso', ''] };
 
+  function bankNote() {
+    var r = S.res, h = '', t = tiso();
+    if (r.pendingPaid > 0) h += '<div class="banner warn">Hai pagato <b>' + eur(r.pendingPaid) + '</b> dopo la data del saldo in banca (' + fd(r.bankRef) + '): il gestionale li ha già tolti. Saldo in banca inserito ' + eur(r.bankReported) + ' → saldo reale stimato <b>' + eur(r.bankBalance) + '</b>. <span class="muted">(' + r.pendingList.map(function (x) { return esc(x.label) + ' ' + eur0(x.amount); }).join(', ') + ')</span></div>';
+    if (r.bankRef) { var days = Math.round((new Date(t) - new Date(r.bankRef)) / 86400000); if (days >= 4) h += '<div class="banner warn">Il saldo della banca è fermo al ' + fd(r.bankRef) + ' (' + days + ' giorni fa). Dopo qualche giorno i numeri perdono affidabilità: aggiornalo in Banca e cassa, e segna come pagate le fatture già uscite.</div>'; }
+    return h;
+  }
   function pHome() {
     var r = S.res, s = sett(), m = r.minima.custom, m90 = r.minima.d90, neg = r.rows.filter(function (x) { return x.end < 0; })[0], b;
     if (neg) b = '<div class="banner bad">Dal ' + fd(E.iso(neg.date)) + ' il saldo della banca previsto va sotto zero. Minimo sul conto: ' + eur(m90.value) + ' il ' + fd(E.iso(m90.date)) + '.</div>';
     else if (m90.value < r.buffer) b = '<div class="banner warn">Il saldo della banca scende sotto il buffer di sicurezza (' + eur0(r.buffer) + ') il ' + fd(E.iso(m90.date)) + ': minimo ' + eur(m90.value) + '.</div>';
     else b = '<div class="banner good">Nessun problema sul conto in banca nei prossimi 90 giorni (minimo ' + eur0(m90.value) + ' il ' + fd(E.iso(m90.date)) + ').</div>';
     var is = r.invSummary, ss = r.schSummary;
-    var k = '<div class="grid kpis">' + kpi('Saldo banca oggi', eur(r.bankBalance), 'in cassa contanti: ' + eur(r.cashBalance), '') +
+    var k = '<div class="grid kpis">' + kpi('Saldo banca oggi', eur(r.bankBalance), r.pendingPaid > 0 ? 'in banca ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : 'in cassa contanti: ' + eur(r.cashBalance), '') +
       kpi('Prelevabile dalla cassa oggi', eur(r.cash.today), 'solo contanti · orizzonte ' + Math.round(s.orizzonte) + ' giorni' + (r.fondo ? ', fondo cassa ' + eur0(r.fondo) : ''), r.cash.today > 0 ? 'good' : 'warn') +
       kpi('Saldo banca minimo (90 giorni)', eur(m90.value), 'il ' + fd(E.iso(m90.date)), m90.value < 0 ? 'bad' : (m90.value < r.buffer ? 'warn' : '')) +
       kpi('Fatture da pagare', eur(is.totalDue), is.overdueCount ? '<b style="color:var(--bad)">' + eur(is.overdue) + ' scadute (' + is.overdueCount + ')</b>' : 'nessuna scaduta', '') +
@@ -446,7 +477,7 @@ window.ZIMURGO_CONFIG = {
     if (is.noDueCount) todo.push('<div class="it"><div class="t">' + is.noDueCount + ' fatture da pagare senza scadenza<div class="m">Non entrano nel cashflow finché non inserisci la scadenza</div></div><button class="btn sm" data-a="go" data-p="fatt" data-st="senza">Apri</button></div>');
     if (is.overdueCount) todo.push('<div class="it"><div class="t">' + is.overdueCount + ' fatture scadute non pagate<div class="m">Contate nel cashflow di oggi</div></div><button class="btn sm" data-a="go" data-p="fatt" data-st="scadute">Apri</button></div>');
     if (ss.overdue) todo.push('<div class="it"><div class="t">Pagamenti ricorrenti scaduti<div class="m">Segna "Pagato" se li hai già saldati</div></div><button class="btn sm" data-a="go" data-p="ric">Apri</button></div>');
-    return head('Panoramica', 'Situazione al ' + fd(tiso()) + ' · ' + esc(s.nome)) + b + k +
+    return head('Panoramica', 'Situazione al ' + fd(tiso()) + ' · ' + esc(s.nome)) + bankNote() + b + k +
       '<div class="grid cols"><div class="card"><h2>Saldo banca previsto, 90 giorni' + '<span class="pill warn">linea tratteggiata = buffer</span></h2>' + lineChart(r.rows, r.buffer) + '</div>' +
       '<div class="grid"><div class="card"><h2>Prossime uscite</h2><div class="list">' + up + '</div></div>' +
       '<div class="card"><h2>Da sistemare</h2><div class="list">' + (todo.join('') || '<div class="empty">Tutto in ordine.</div>') + '</div></div></div></div>';
@@ -462,7 +493,7 @@ window.ZIMURGO_CONFIG = {
           '<td class="r num"><a href="#" data-a="ovr" data-d="' + x.iso + '" title="Clic per modificare">' + eur(x.income) + '</a>' + (x.manualIncome ? ' ' + pill('manuale', 'acc') : '') + '</td>' +
           '<td class="r num">' + (x.costs ? eur(x.costs) : '–') + '</td><td class="r num">' + (x.invoices ? eur(x.invoices) : '–') + '</td><td class="r num"><b>' + eur(x.end) + '</b></td><td>' + pill(x.state, k) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
-    return head('Cashflow previsionale', 'Saldo della banca giorno per giorno (incassi, acquisti, fatture, tasse). I contanti in cassa sono separati e servono solo per i prelievi dei soci. Clicca su un incasso per modificarlo, o su una data per vedere i dettagli.') + '<div class="card" style="margin-bottom:16px">' + lineChart(rows, r.buffer) + '</div><div class="tabs">' + tabs + '</div>' + t;
+    return head('Cashflow previsionale', 'Saldo della banca giorno per giorno (incassi, acquisti, fatture, tasse). I contanti in cassa sono separati e servono solo per i prelievi dei soci. Clicca su un incasso per modificarlo, o su una data per vedere i dettagli.') + bankNote() + '<div class="card" style="margin-bottom:16px">' + lineChart(rows, r.buffer) + '</div><div class="tabs">' + tabs + '</div>' + t;
   }
 
   function pCal() {
@@ -511,7 +542,7 @@ window.ZIMURGO_CONFIG = {
     f = f || {};
     return [{ n: 'supplier', l: 'Fornitore', v: f.supplier, req: 1, full: 1 }, { n: 'inv_date', l: 'Data fattura', t: 'date', v: f.inv_date, req: 1 }, { n: 'number', l: 'N. fattura', v: f.number },
       { n: 'doc_type', l: 'Tipo documento', t: 'select', o: ['Fattura', 'Nota di credito'], v: f.doc_type || 'Fattura' }, { n: 'amount', l: 'Importo totale (€)', t: 'number', v: f.amount, req: 1 },
-      { n: 'status', l: 'Stato', t: 'select', o: [{ v: 'da_pagare', l: 'Da pagare' }, { v: 'pagata', l: 'Pagata' }], v: f.status || 'da_pagare' }, { n: 'due', l: 'Scadenza', t: 'date', v: f.due },
+      { n: 'status', l: 'Stato', t: 'select', o: [{ v: 'da_pagare', l: 'Da pagare' }, { v: 'pagata', l: 'Pagata' }], v: f.status || 'da_pagare' }, { n: 'due', l: 'Scadenza', t: 'date', v: f.due }, { n: 'paid_on', l: 'Pagata il (se già pagata)', t: 'date', v: f.paid_on },
       { n: 'category', l: 'Categoria', t: 'select', o: [''].concat(CATS), v: f.category || '' }, { n: 'notes', l: 'Note', t: 'textarea', v: f.notes, full: 1 }];
   }
   function fixCredit(o) { if (o.doc_type === 'Nota di credito' && o.amount > 0) o.amount = -o.amount; if (!o.category) o.category = null; return o; }
@@ -584,7 +615,7 @@ window.ZIMURGO_CONFIG = {
       '<div class="tools"><label><input type="checkbox" data-c="rall"' + (S.rf.all ? ' checked' : '') + '> Mostra anche i pagati più vecchi di 30 giorni</label></div>' +
       '<div class="tw"><table><thead><tr><th>Descrizione</th><th>Scadenza prevista</th><th class="r">Importo</th><th class="center">Pagato?</th><th>Stato</th><th>Note</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
-  function schFields(p) { p = p || {}; return [{ n: 'description', l: 'Descrizione', v: p.description, req: 1, full: 1 }, { n: 'due', l: 'Scadenza prevista', t: 'date', v: p.due, req: 1 }, { n: 'amount', l: 'Importo (€)', t: 'number', v: p.amount, req: 1 }, { n: 'paid', l: 'Già pagato', t: 'check', v: p.paid }, { n: 'notes', l: 'Note', t: 'textarea', v: p.notes, full: 1 }]; }
+  function schFields(p) { p = p || {}; return [{ n: 'description', l: 'Descrizione', v: p.description, req: 1, full: 1 }, { n: 'due', l: 'Scadenza prevista', t: 'date', v: p.due, req: 1 }, { n: 'amount', l: 'Importo (€)', t: 'number', v: p.amount, req: 1 }, { n: 'paid', l: 'Già pagato', t: 'check', v: p.paid }, { n: 'paid_on', l: 'Pagato il', t: 'date', v: p.paid_on }, { n: 'notes', l: 'Note', t: 'textarea', v: p.notes, full: 1 }]; }
   function pFissi() {
     var list = S.d.fixed_costs || [], rows = list.map(function (c) {
       var eff = c.monthly != null ? c.monthly : (c.annual != null ? c.annual / 12 : 0);
@@ -673,10 +704,60 @@ window.ZIMURGO_CONFIG = {
     var rows = a.map(function (x) {
       return '<tr><td>' + esc(x.name) + '</td><td>' + (E.kindOf(x) === 'cassa' ? pill('Cassa contanti', 'warn') : pill('Banca', 'acc')) + '</td><td class="r"><input type="number" step="0.01" data-c="acc" data-f="balance" data-id="' + x.id + '" value="' + x.balance + '" style="width:140px;text-align:right"></td><td><input type="date" data-c="acc" data-f="updated_on" data-id="' + x.id + '" value="' + (x.updated_on || '') + '"></td><td>' + esc(x.notes) + '</td><td><button class="btn sm" data-a="editAcc" data-id="' + x.id + '">Modifica</button></td></tr>';
     }).join('');
-    return head('Banca e cassa', 'Banca per acquisti e fatture, cassa contanti per i prelievi dei soci. Aggiorna i saldi quando li controlli.', '<button class="btn pri" data-a="newAcc">+ Nuovo conto</button>') +
+    return head('Banca e cassa', 'Banca per acquisti e fatture, cassa contanti per i prelievi dei soci. Scrivi in "Saldo valido al" il giorno a cui si riferisce il dato della banca: le fatture che segni pagate dopo quella data vengono sottratte in automatico dal saldo.', '<button class="btn pri" data-a="newAcc">+ Nuovo conto</button>') +
       '<div class="grid kpis">' + kpi('Banca', eur(S.res.bankBalance), 'per acquisti, fatture, tasse', '') + kpi('Cassa contanti', eur(S.res.cashBalance), 'per i prelievi dei soci', '') + kpi('Totale', eur(tot + S.res.cashBalance), '', '') + '</div>' +
-      '<div class="tw"><table><thead><tr><th>Conto</th><th>Tipo</th><th class="r">Saldo attuale</th><th>Aggiornato il</th><th>Note</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+      '<div class="tw"><table><thead><tr><th>Conto</th><th>Tipo</th><th class="r">Saldo attuale</th><th>Saldo valido al</th><th>Note</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
+  /* ---------- storico saldi ---------- */
+  var MESI = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
+  function stoSeries() {
+    var H = (S.d.balance_history || []).slice().sort(function (a, b) { return a.day < b.day ? -1 : (a.day > b.day ? 1 : 0); });
+    if (!H.length) return [];
+    var t = tiso(), y = +H[0].day.slice(0, 4), m = +H[0].day.slice(5, 7), ty = +t.slice(0, 4), tm = +t.slice(5, 7), out = [];
+    while (y < ty || (y === ty && m <= tm)) {
+      var last = new Date(y, m, 0).getDate(), end = y + '-' + (m < 10 ? '0' : '') + m + '-' + (last < 10 ? '0' : '') + last;
+      if (end > t) end = t;
+      var per = {}; H.forEach(function (h) { if (h.day <= end) per[h.account_name] = h; });
+      var b = null, c = null; Object.keys(per).forEach(function (k) { var h = per[k], v = Number(h.balance); if (h.kind === 'cassa') c = (c || 0) + v; else b = (b || 0) + v; });
+      out.push({ y: y, m: m, key: y + '-' + m, label: MESI[m - 1] + ' ' + String(y).slice(2), end: end, banca: b, cassa: c, tot: (b == null && c == null) ? null : (b || 0) + (c || 0) });
+      m++; if (m > 12) { m = 1; y++; }
+    }
+    return out;
+  }
+  function stoChart(ser) {
+    var W = 860, H = 260, L = 60, R = 14, T = 14, B = 28, vals = [];
+    ser.forEach(function (p) { if (p.banca != null) vals.push(p.banca); if (p.cassa != null) vals.push(p.cassa); });
+    if (ser.length < 2 || !vals.length) return '<div class="empty">Il grafico compare dal secondo mese di storico. Intanto il saldo di oggi è salvato: ogni volta che aggiorni un saldo in Banca e cassa viene registrato qui.</div>';
+    var mn = Math.min.apply(null, vals.concat([0])), mx = Math.max.apply(null, vals.concat([0])), pad = (mx - mn) * 0.08 || 100; mn -= pad; mx += pad;
+    var x = function (i) { return L + (W - L - R) * i / Math.max(1, ser.length - 1); }, y = function (v) { return T + (H - T - B) * (1 - (v - mn) / (mx - mn)); }, g = '';
+    for (var k = 0; k <= 5; k++) { var v = mn + (mx - mn) * k / 5; g += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--line)"/><text x="' + (L - 8) + '" y="' + (y(v) + 4) + '" text-anchor="end">' + Math.round(v).toLocaleString('it-IT') + '</text>'; }
+    var step = Math.ceil(ser.length / 10); for (var i = 0; i < ser.length; i += step) g += '<text x="' + x(i) + '" y="' + (H - 8) + '" text-anchor="middle">' + ser[i].label + '</text>';
+    var line = function (f, col) {
+      var d = '', dots = ''; ser.forEach(function (p, i) { if (p[f] == null) return; d += (d ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(p[f]).toFixed(1); dots += '<circle cx="' + x(i).toFixed(1) + '" cy="' + y(p[f]).toFixed(1) + '" r="4" fill="' + col + '"><title>' + p.label + ': ' + eur(p[f]) + '</title></circle>'; });
+      return '<path d="' + d + '" fill="none" stroke="' + col + '" stroke-width="2.2" stroke-linejoin="round"/>' + dots;
+    };
+    return '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Storico saldi banca e cassa">' + g + '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="var(--bad)"/>' + line('banca', 'var(--accent)') + line('cassa', 'var(--warn)') + '</svg>' +
+      '<p class="muted" style="margin:6px 0 0"><span class="dot" style="background:var(--accent)"></span> Banca &nbsp; <span class="dot" style="background:var(--warn)"></span> Cassa contanti &nbsp; · valore a fine mese (l\'ultimo saldo registrato fino a quella data). Passa il cursore o tocca un punto per la cifra.</p>';
+  }
+  function pSto() {
+    var all = stoSeries(), R = S.sto.range, ser = R ? all.slice(-R) : all, byKeyM = {}; all.forEach(function (p) { byKeyM[p.key] = p; });
+    var dl = function (cur, prev) { if (cur == null || prev == null) return '<span class="muted">–</span>'; var d = cur - prev; return '<span style="color:var(--' + (d >= 0 ? 'good' : 'bad') + ')">' + (d >= 0 ? '+' : '') + eur0(d) + '</span>'; };
+    var rows = ser.slice().reverse().map(function (p, ix) {
+      var prev = byKeyM[(p.m === 1 ? p.y - 1 : p.y) + '-' + (p.m === 1 ? 12 : p.m - 1)], yoy = byKeyM[(p.y - 1) + '-' + p.m], f = function (v) { return v == null ? '<span class="muted">–</span>' : eur(v); };
+      return '<tr><td><b>' + p.label + '</b>' + (p.end === tiso() ? ' <span class="muted">(oggi)</span>' : '') + '</td><td class="r num">' + f(p.banca) + '</td><td class="r num">' + f(p.cassa) + '</td><td class="r num"><b>' + f(p.tot) + '</b></td><td class="r num">' + dl(p.tot, prev && prev.tot) + '</td><td class="r num">' + dl(p.tot, yoy && yoy.tot) + '</td><td class="r num">' + dl(p.banca, yoy && yoy.banca) + '</td><td class="r num">' + dl(p.cassa, yoy && yoy.cassa) + '</td></tr>';
+    }).join('') || '<tr><td colspan="8" class="empty">Nessun dato storico.</td></tr>';
+    var opt = function (v, l) { return '<option value="' + v + '"' + (R === v ? ' selected' : '') + '>' + l + '</option>'; };
+    var hist = byKey(S.d.balance_history || [], 'day').reverse().slice(0, 40).map(function (h) {
+      return '<tr><td class="num">' + fd(h.day) + '</td><td>' + esc(h.account_name) + '</td><td>' + (h.kind === 'cassa' ? 'Cassa' : 'Banca') + '</td><td class="r num">' + eur(h.balance) + '</td><td><button class="btn sm danger" data-a="delSto" data-id="' + h.id + '">Elimina</button></td></tr>';
+    }).join('');
+    var last = all.length ? all[all.length - 1] : null;
+    var kp = last ? '<div class="grid kpis">' + kpi('Banca oggi', last.banca == null ? '–' : eur(last.banca), '', '') + kpi('Cassa oggi', last.cassa == null ? '–' : eur(last.cassa), '', '') + kpi('Mesi di storico', String(all.length), 'dal ' + all[0].label, '') + '</div>' : '';
+    return head('Storico saldi', 'Come sono cambiati nel tempo il saldo della banca e quello della cassa. Ogni volta che aggiorni un saldo viene salvato qui in automatico: dopo un anno puoi confrontare gli stessi mesi.', '<button class="btn" data-a="stoCsv">Scarica CSV</button><button class="btn pri" data-a="newSto">+ Saldo di un giorno passato</button>') + kp +
+      '<div class="card" style="margin-bottom:16px"><h2>Andamento <label style="font-weight:400;font-size:13px;margin-left:10px">Periodo <select data-c="stoR">' + opt(12, 'Ultimi 12 mesi') + opt(24, 'Ultimi 24 mesi') + opt(0, 'Tutto') + '</select></label></h2>' + stoChart(ser) + '</div>' +
+      '<div class="tw" style="margin-bottom:16px"><table><thead><tr><th>Mese</th><th class="r">Banca</th><th class="r">Cassa</th><th class="r">Totale</th><th class="r">Totale vs mese prima</th><th class="r">Totale vs anno prima</th><th class="r">Banca vs anno prima</th><th class="r">Cassa vs anno prima</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<details><summary class="muted" style="cursor:pointer;margin-bottom:8px">Saldi registrati (ultimi 40)</summary><div class="tw"><table><thead><tr><th>Data</th><th>Conto</th><th>Tipo</th><th class="r">Saldo</th><th></th></tr></thead><tbody>' + hist + '</tbody></table></div></details>';
+  }
+
   function pImp() {
     var s = sett(), f = function (n, l, v, t, extra) { return '<label>' + l + '<input name="' + n + '" type="' + (t || 'text') + '" value="' + esc(v) + '"' + (t === 'number' ? ' step="0.01"' : '') + (extra || '') + '></label>'; };
     var days = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
@@ -693,6 +774,19 @@ window.ZIMURGO_CONFIG = {
 
   /* ---------- azioni ---------- */
   var A = {
+    newSto: function () {
+      var acc = byKey(S.d.accounts || [], 'sort');
+      openForm('Saldo di un giorno passato', [{ n: 'day', l: 'Data', t: 'date', v: tiso(), req: 1 }, { n: 'account_name', l: 'Conto', t: 'select', o: acc.map(function (a) { return { v: a.name, l: a.name + (E.kindOf(a) === 'cassa' ? ' (cassa)' : '') }; }), v: acc[0] && acc[0].name }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: 0, req: 1 }],
+        function (o) {
+          var a = acc.filter(function (x) { return x.name === o.account_name; })[0]; if (!a || !o.day || +o.day.slice(0, 4) < 2000) { toast('Data non valida'); return; }
+          db('balance_history').upsert([{ day: o.day, account_id: a.id, account_name: a.name, kind: E.kindOf(a), balance: Number(o.balance) || 0 }], { onConflict: 'day,account_name' }).then(function (r) { ok(r, 'Saldo salvato'); return loadTable('balance_history').then(function () { render(); }); });
+        });
+    },
+    delSto: function (el) { if (confirm('Eliminare questo saldo dallo storico?')) remove('balance_history', el.dataset.id); },
+    stoCsv: function () {
+      var rows = ['mese;banca;cassa;totale'].concat(stoSeries().map(function (p) { var n = function (v) { return v == null ? '' : String(v.toFixed(2)).replace('.', ','); }; return p.y + '-' + (p.m < 10 ? '0' : '') + p.m + ';' + n(p.banca) + ';' + n(p.cassa) + ';' + n(p.tot); }));
+      var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.join('\n')], { type: 'text/csv' })); a.download = 'storico-saldi.csv'; a.click();
+    },
     go: function (el) { S.page = el.dataset.p; if (el.dataset.st) S.f.st = el.dataset.st; render(); window.scrollTo(0, 0); },
     sapick: function (el) { S.sa.pick = +el.dataset.k; render(); },
     ftab: function (el) { S.f.st = el.dataset.v; render(); },
@@ -734,8 +828,8 @@ window.ZIMURGO_CONFIG = {
       });
     },
     delW: function (el) { if (confirm('Eliminare questo prelievo?')) remove('withdrawals', el.dataset.id); },
-    newAcc: function () { openForm('Nuovo conto', [{ n: 'name', l: 'Nome', req: 1, full: 1 }, { n: 'kind', l: 'Tipo', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: 'banca' }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: 0, req: 1 }, { n: 'updated_on', l: 'Aggiornato il', t: 'date', v: tiso() }, { n: 'notes', l: 'Note', full: 1 }], function (o) { o.sort = (S.d.accounts || []).length; insert('accounts', [o]); }); },
-    editAcc: function (el) { var a = S.d.accounts.filter(function (x) { return x.id === el.dataset.id; })[0]; openForm('Modifica conto', [{ n: 'name', l: 'Nome', v: a.name, req: 1, full: 1 }, { n: 'kind', l: 'Tipo', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: E.kindOf(a) }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: a.balance, req: 1 }, { n: 'updated_on', l: 'Aggiornato il', t: 'date', v: a.updated_on }, { n: 'notes', l: 'Note', v: a.notes, full: 1 }], function (o) { save('accounts', a.id, o); }, function () { remove('accounts', a.id); }); },
+    newAcc: function () { openForm('Nuovo conto', [{ n: 'name', l: 'Nome', req: 1, full: 1 }, { n: 'kind', l: 'Tipo', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: 'banca' }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: 0, req: 1 }, { n: 'updated_on', l: 'Saldo valido al', t: 'date', v: tiso() }, { n: 'notes', l: 'Note', full: 1 }], function (o) { o.sort = (S.d.accounts || []).length; insert('accounts', [o]); }); },
+    editAcc: function (el) { var a = S.d.accounts.filter(function (x) { return x.id === el.dataset.id; })[0]; openForm('Modifica conto', [{ n: 'name', l: 'Nome', v: a.name, req: 1, full: 1 }, { n: 'kind', l: 'Tipo', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: E.kindOf(a) }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: a.balance, req: 1 }, { n: 'updated_on', l: 'Saldo valido al', t: 'date', v: a.updated_on }, { n: 'notes', l: 'Note', v: a.notes, full: 1 }], function (o) { save('accounts', a.id, o); }, function () { remove('accounts', a.id); }); },
     delMember: function (el) { if (confirm('Rimuovere l\'accesso a ' + el.dataset.id + '?')) remove('members', el.dataset.id, 'email'); },
     backup: function () {
       var o = { exported_at: new Date().toISOString(), data: {} }; TABLES.forEach(function (t) { o.data[t] = S.d[t]; });
@@ -744,6 +838,7 @@ window.ZIMURGO_CONFIG = {
     logout: function () { S.sb.auth.signOut(); }
   };
   var C = {
+    stoR: function (el) { S.sto.range = Number(el.value); render(); },
     fq: function (el) { S.f.q = el.value; render(); },
     fst: function (el) { S.f.st = el.value; render(); },
     rall: function (el) { S.rf.all = el.checked; render(); },
@@ -752,7 +847,7 @@ window.ZIMURGO_CONFIG = {
     isel: function (el) { S.imp.sel[+el.dataset.i] = el.checked; paintImport(); },
     inv: function (el) { var v = el.value; if (el.dataset.f === 'due' || el.dataset.f === 'category') v = v || null; save('invoices', el.dataset.id, (function (o) { o[el.dataset.f] = v; return o; })({})); },
     sch: function (el) { var o = {}; o[el.dataset.f] = el.dataset.f === 'paid' ? el.checked : el.value; save('scheduled_payments', el.dataset.id, o); },
-    acc: function (el) { var o = {}; o[el.dataset.f] = el.dataset.f === 'balance' ? Number(el.value) || 0 : (el.value || null); save('accounts', el.dataset.id, o); }
+    acc: function (el) { var o = {}; o[el.dataset.f] = el.dataset.f === 'balance' ? Number(el.value) || 0 : (el.value || null); if (el.dataset.f === 'balance') o.updated_on = tiso(); save('accounts', el.dataset.id, o); }
   };
   root.addEventListener('click', function (e) { var el = e.target.closest('[data-a]'); if (!el || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el); });
   document.addEventListener('click', function (e) { var el = e.target.closest('#modal [data-a]'); if (el && A[el.dataset.a]) { e.preventDefault(); A[el.dataset.a](el); } });
@@ -771,7 +866,7 @@ window.ZIMURGO_CONFIG = {
   });
 
   /* ---------- shell, login, avvio ---------- */
-  var PAGEFN = { home: pHome, flow: pFlow, cal: pCal, fatt: pFatt, ric: pRic, fissi: pFissi, soci: pSoci, acq: pAcq, sa: pSa, banca: pBanca, imp: pImp };
+  var PAGEFN = { home: pHome, flow: pFlow, cal: pCal, fatt: pFatt, ric: pRic, fissi: pFissi, soci: pSoci, acq: pAcq, sa: pSa, banca: pBanca, sto: pSto, imp: pImp };
   function render() {
     if (!S.ok) return;
     var y = window.scrollY, ae = document.activeElement, keep = ae && ae.id === 'q' ? ae.selectionStart : null;
@@ -798,7 +893,7 @@ window.ZIMURGO_CONFIG = {
     loadAll().then(function () {
       var mine = (S.d.members || []).some(function (m) { return m.email.toLowerCase() === (user.email || '').toLowerCase(); });
       if (!mine) { S.sb.auth.signOut().then(function () { renderLogin('Questa email non ha ancora l\'accesso: chiedi a un socio di aggiungerla in Impostazioni → Utenti.'); }); return; }
-      S.ok = true; recompute(); render(); subscribe();
+      S.ok = true; recompute(); render(); subscribe(); snap();
     }).catch(function (e) { renderLogin('Errore di collegamento: ' + (e.message || e)); });
   }
   function init() {
