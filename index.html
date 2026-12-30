@@ -773,6 +773,16 @@ window.ZIMURGO_CONFIG = {
   }
 
   /* ---------- azioni ---------- */
+  function askPaid(t, id) {
+    var row = (S.d[t] || []).filter(function (x) { return x.id === id; })[0]; if (!row) return;
+    var label = t === 'invoices' ? row.supplier + ' ' + eur(row.amount) : row.description + ' ' + eur(row.amount);
+    render();
+    openForm('Segna come pagato', [{ n: 'paid_on', l: 'Pagato il · ' + label, t: 'date', v: row.paid_on || tiso(), req: 1, full: 1 }],
+      function (o) {
+        if (!o.paid_on || +o.paid_on.slice(0, 4) < 2000) { toast('Data non valida'); return; }
+        save(t, id, t === 'invoices' ? { status: 'pagata', paid_on: o.paid_on } : { paid: true, paid_on: o.paid_on }); toast('Segnato come pagato');
+      });
+  }
   var A = {
     newSto: function () {
       var acc = byKey(S.d.accounts || [], 'sort');
@@ -801,7 +811,7 @@ window.ZIMURGO_CONFIG = {
         function (o) { db('income_overrides').upsert({ day: k, amount: o.amount, note: o.note }).then(function (r) { ok(r, 'Salvato'); return loadTable('income_overrides'); }).then(function () { recompute(); render(); }); },
         cur ? function () { remove('income_overrides', k, 'day'); } : null);
     },
-    paid: function (el) { var t = el.dataset.t; save(t, el.dataset.id, t === 'invoices' ? { status: 'pagata' } : { paid: true }); toast('Segnato come pagato'); },
+    paid: function (el) { askPaid(el.dataset.t, el.dataset.id); },
     newInv: function () { openForm('Nuova fattura', invFields(), function (o) { insert('invoices', [fixCredit(o)]).then(function () { toast('Fattura aggiunta'); }); }); },
     editInv: function (el) { var f = S.d.invoices.filter(function (x) { return x.id === el.dataset.id; })[0]; openForm('Modifica fattura', invFields(f), function (o) { save('invoices', f.id, fixCredit(o)); }, function () { remove('invoices', f.id); }); },
     import: function () { openImporter(); },
@@ -845,8 +855,8 @@ window.ZIMURGO_CONFIG = {
     sim: function (el) { S.sim = Math.max(0, Number(el.value) || 0); recompute(); render(); },
     sa: function (el) { S.sa[el.dataset.f] = Number(el.value) || 0; if (el.dataset.f === 'amount' || el.dataset.f === 'rate' || el.dataset.f === 'gap') S.sa.pick = S.sa.pick || 0; render(); },
     isel: function (el) { S.imp.sel[+el.dataset.i] = el.checked; paintImport(); },
-    inv: function (el) { var v = el.value; if (el.dataset.f === 'due' || el.dataset.f === 'category') v = v || null; save('invoices', el.dataset.id, (function (o) { o[el.dataset.f] = v; return o; })({})); },
-    sch: function (el) { var o = {}; o[el.dataset.f] = el.dataset.f === 'paid' ? el.checked : el.value; save('scheduled_payments', el.dataset.id, o); },
+    inv: function (el) { var v = el.value; if (el.dataset.f === 'status' && v === 'pagata') { askPaid('invoices', el.dataset.id); return; } if (el.dataset.f === 'due' || el.dataset.f === 'category') v = v || null; save('invoices', el.dataset.id, (function (o) { o[el.dataset.f] = v; return o; })({})); },
+    sch: function (el) { if (el.dataset.f === 'paid' && el.checked) { askPaid('scheduled_payments', el.dataset.id); return; } var o = {}; o[el.dataset.f] = el.dataset.f === 'paid' ? el.checked : el.value; save('scheduled_payments', el.dataset.id, o); },
     acc: function (el) { var o = {}; o[el.dataset.f] = el.dataset.f === 'balance' ? Number(el.value) || 0 : (el.value || null); if (el.dataset.f === 'balance') o.updated_on = tiso(); save('accounts', el.dataset.id, o); }
   };
   root.addEventListener('click', function (e) { var el = e.target.closest('[data-a]'); if (!el || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el); });
