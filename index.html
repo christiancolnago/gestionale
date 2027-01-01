@@ -101,10 +101,13 @@ window.ZIMURGO_CONFIG = {
   function dim(y, m0) { return new Date(y, m0 + 1, 0).getDate(); }
   function num(x) { var n = Number(x); return isFinite(n) ? n : 0; }
   function r2(x) { return Math.round(x * 100) / 100; }
-  function kindOf(a) { return a && a.kind ? a.kind : (/cassa|contant/i.test((a && a.name) || '') ? 'cassa' : 'banca'); }
+  var SEP = false;
+  function rawKind(a) { return a && a.kind ? a.kind : (/cassa|contant/i.test((a && a.name) || '') ? 'cassa' : 'banca'); }
+  function kindOf(a) { if (!SEP) return 'banca'; return a && a.kind ? a.kind : (/cassa|contant/i.test((a && a.name) || '') ? 'cassa' : 'banca'); }
 
   function compute(inp) {
     var today = inp.today, S = inp.settings || {};
+    SEP = !(S.separa_cassa === false || S.separa_cassa === 'false');
     var buffer = num(S.buffer), daily = num(S.incasso), closed = S.chiusura || 'Martedì';
     var overrides = inp.overrides || {};
     var bankBalance = 0, cashBalance = 0;
@@ -117,7 +120,8 @@ window.ZIMURGO_CONFIG = {
       (inp.scheduled || []).forEach(function (p) { if (p.paid && p.paid_on && p.paid_on > bankRef && p.paid_on <= todayIso0) { pendPaid += num(p.amount); pendList.push({ label: p.description, amount: num(p.amount), day: p.paid_on }); } });
     }
     bankBalance -= pendPaid;
-    var liquidity = bankBalance;   // il cashflow degli acquisti usa solo la banca
+    var liquidity = bankBalance;
+    var unified = !SEP;   // il cashflow degli acquisti usa solo la banca
     var quotaRaw = S.quota_contanti; var quota = Math.min(100, Math.max(0, quotaRaw === undefined || quotaRaw === null || quotaRaw === '' ? 0 : num(quotaRaw))) / 100;
     var fondo = Math.max(0, num(S.fondo_cassa));
     var todayIso = iso(today);
@@ -176,15 +180,15 @@ window.ZIMURGO_CONFIG = {
     for (var w = 0; w < 13; w++) {
       var a = 7 * w, b = Math.min(7 * w + 6, HORIZON - 1);
       var minFrom = Infinity, minTo = Infinity;
-      for (var j = a; j < HORIZON; j++) minFrom = Math.min(minFrom, rows[j].cashEnd);
+      for (var j = a; j < HORIZON; j++) minFrom = Math.min(minFrom, SEP ? rows[j].cashEnd : rows[j].end);
       for (j = 0; j <= b; j++) minTo = Math.min(minTo, rows[j].end);
-      var tranche = Math.max(0, Math.min(minFrom - cum - fondo, monthOf[w] * target2 - cum));
+      var tranche = Math.max(0, Math.min(minFrom - cum - (SEP ? fondo : buffer), monthOf[w] * target2 - cum));
       var sumOf = function (f) { var s = 0; for (var x = a; x <= b; x++) s += rows[x][f]; return s; };
       var prev = cum; cum = prev + tranche;
       weeks.push({ n: w + 1, from: rows[a].date, to: rows[b].date, startBal: rows[a].start, income: sumOf('income'), invoices: sumOf('invoices'), costs: sumOf('costs'), endBal: rows[b].end,
         minFrom: minFrom, already: prev, tranche: tranche, perPartner: tranche / 2, cumulative: cum, month: monthOf[w], goal: monthOf[w] * target2,
         late: monthOf[w] * target2 - cum > 0.005 ? monthOf[w] * target2 - cum : 0,
-        budget: Math.max(0, minTo - buffer) });
+        budget: Math.max(0, minTo - buffer - (SEP ? 0 : simulated)) });
     }
     var cashAt = function (n) { var v = rows[Math.min(n, rows.length) - 1].cashEnd; return { value: v, withdrawable: Math.max(0, v - fondo), date: rows[Math.min(n, rows.length) - 1].date }; };
     var cashInfo = { balance: cashBalance, fondo: fondo, today: Math.max(0, cashBalance - fondo), d30: cashAt(30), d60: cashAt(60), d90: cashAt(90), custom: cashAt(horizon) };
@@ -215,10 +219,10 @@ window.ZIMURGO_CONFIG = {
     var byPartner = {}; (inp.withdrawals || []).forEach(function (x) { byPartner[x.partner] = (byPartner[x.partner] || 0) + num(x.amount); });
     var p1 = byPartner[S.socio1] || 0, p2 = byPartner[S.socio2] || 0;
     return { rows: rows, items: items, liquidity: liquidity, buffer: buffer, minima: minima, weeks: weeks, firstTranche: firstTranche,
-      budgetToday: Math.max(0, minima.d90.value - buffer), bankBalance: bankBalance, bankReported: bankReported, pendingPaid: pendPaid, pendingList: pendList, bankRef: bankRef, cashBalance: cashBalance, quota: quota, fondo: fondo, cash: cashInfo, simulated: simulated, invSummary: invSummary, schSummary: schSummary, fixedMonthly: fixedMonthly,
+      budgetToday: Math.max(0, minima.d90.value - buffer - (SEP ? 0 : simulated)), separate: SEP, bankBalance: bankBalance, bankReported: bankReported, pendingPaid: pendPaid, pendingList: pendList, bankRef: bankRef, cashBalance: cashBalance, quota: quota, fondo: fondo, cash: cashInfo, simulated: simulated, invSummary: invSummary, schSummary: schSummary, fixedMonthly: fixedMonthly,
       partners: { p1: p1, p2: p2, diff: p1 - p2, total: p1 + p2 } };
   }
-  var api = { kindOf: kindOf, compute: compute, iso: iso, parse: parse, addDays: addDays, DAYS: DAYS, r2: r2 };
+  var api = { kindOf: kindOf, rawKind: rawKind, compute: compute, iso: iso, parse: parse, addDays: addDays, DAYS: DAYS, r2: r2 };
   if (typeof module !== 'undefined') module.exports = api; else root.Engine = api;
 })(this);
 </script>
@@ -299,7 +303,7 @@ window.ZIMURGO_CONFIG = {
   var E = window.Engine, IMP = window.Importer;
   var TABLES = ['settings', 'accounts', 'invoices', 'fixed_costs', 'scheduled_payments', 'income_overrides', 'withdrawals', 'import_registry', 'members', 'balance_history', 'balance_checks'];
   var CATS = ['Alimentari', 'Bevande', 'Utenze', 'Manutenzione', 'Personale', 'Altro'];
-  var DEF = { nome: 'Zimurgo', buffer: 700, orizzonte: 60, incasso: 300, chiusura: 'Martedì', socio1: 'Socio 1', socio2: 'Socio 2', obiettivo: 1500, quota_contanti: 0, fondo_cassa: 0 };
+  var DEF = { nome: 'Zimurgo', buffer: 700, orizzonte: 60, incasso: 300, chiusura: 'Martedì', socio1: 'Socio 1', socio2: 'Socio 2', obiettivo: 1500, quota_contanti: 0, fondo_cassa: 0, separa_cassa: true };
   var S = { sb: null, user: null, ok: false, page: 'home', d: {}, res: null, sim: 0, cfRange: 90, f: { q: '', st: 'da_pagare' }, rf: { all: false }, sto: { range: 24 }, sa: { amount: 2000, rate: 1, gap: 30, pick: 0 }, online: true, deferred: false };
   var root = document.getElementById('root');
 
@@ -337,7 +341,7 @@ window.ZIMURGO_CONFIG = {
     if (snapBusy || !S.sb) return; var H = S.d.balance_history || [], rows = [];
     (S.d.accounts || []).forEach(function (a) {
       var day = a.updated_on || tiso(), ex = H.filter(function (h) { return h.day === day && h.account_name === a.name; })[0];
-      if (!ex || Number(ex.balance) !== Number(a.balance) || ex.kind !== E.kindOf(a)) rows.push({ day: day, account_id: a.id, account_name: a.name, kind: E.kindOf(a), balance: Number(a.balance) || 0 });
+      if (!ex || Number(ex.balance) !== Number(a.balance) || ex.kind !== E.rawKind(a)) rows.push({ day: day, account_id: a.id, account_name: a.name, kind: E.rawKind(a), balance: Number(a.balance) || 0 });
     });
     if (!rows.length) return; snapBusy = true;
     db('balance_history').upsert(rows, { onConflict: 'day,account_name' }).then(function (r) { snapBusy = false; if (r.error) return; return loadTable('balance_history').then(function () { if (S.page === 'sto') render(); }); }, function () { snapBusy = false; });
@@ -461,19 +465,19 @@ window.ZIMURGO_CONFIG = {
 
   function bankNote() {
     var r = S.res, h = '', t = tiso();
-    if (r.pendingPaid > 0) h += '<div class="banner warn">Hai pagato <b>' + eur(r.pendingPaid) + '</b> dopo la data del saldo in banca (' + fd(r.bankRef) + '): il gestionale li ha già tolti. Saldo in banca inserito ' + eur(r.bankReported) + ' → saldo reale stimato <b>' + eur(r.bankBalance) + '</b>. <span class="muted">(' + r.pendingList.map(function (x) { return esc(x.label) + ' ' + eur0(x.amount); }).join(', ') + ')</span></div>';
-    if (r.bankRef) { var days = Math.round((new Date(t) - new Date(r.bankRef)) / 86400000); if (days >= 4) h += '<div class="banner warn">Il saldo della banca è fermo al ' + fd(r.bankRef) + ' (' + days + ' giorni fa). Dopo qualche giorno i numeri perdono affidabilità: aggiornalo in Banca e cassa, e segna come pagate le fatture già uscite.</div>'; }
+    if (r.pendingPaid > 0) h += '<div class="banner warn">Hai pagato <b>' + eur(r.pendingPaid) + '</b> dopo la data del saldo (' + fd(r.bankRef) + '): il gestionale li ha già tolti. Saldo inserito ' + eur(r.bankReported) + ' → saldo reale stimato <b>' + eur(r.bankBalance) + '</b>. <span class="muted">(' + r.pendingList.map(function (x) { return esc(x.label) + ' ' + eur0(x.amount); }).join(', ') + ')</span></div>';
+    if (r.bankRef) { var days = Math.round((new Date(t) - new Date(r.bankRef)) / 86400000); if (days >= 4) h += '<div class="banner warn">Il saldo è fermo al ' + fd(r.bankRef) + ' (' + days + ' giorni fa). Dopo qualche giorno i numeri perdono affidabilità: aggiornalo in Banca e cassa, e segna come pagate le fatture già uscite.</div>'; }
     return h;
   }
   function pHome() {
     var r = S.res, s = sett(), m = r.minima.custom, m90 = r.minima.d90, neg = r.rows.filter(function (x) { return x.end < 0; })[0], b;
-    if (neg) b = '<div class="banner bad">Dal ' + fd(E.iso(neg.date)) + ' il saldo della banca previsto va sotto zero. Minimo sul conto: ' + eur(m90.value) + ' il ' + fd(E.iso(m90.date)) + '.</div>';
-    else if (m90.value < r.buffer) b = '<div class="banner warn">Il saldo della banca scende sotto il buffer di sicurezza (' + eur0(r.buffer) + ') il ' + fd(E.iso(m90.date)) + ': minimo ' + eur(m90.value) + '.</div>';
-    else b = '<div class="banner good">Nessun problema sul conto in banca nei prossimi 90 giorni (minimo ' + eur0(m90.value) + ' il ' + fd(E.iso(m90.date)) + ').</div>';
+    if (neg) b = '<div class="banner bad">Dal ' + fd(E.iso(neg.date)) + ' il saldo previsto' + (r.separate ? ' della banca' : '') + ' va sotto zero. Minimo sul conto: ' + eur(m90.value) + ' il ' + fd(E.iso(m90.date)) + '.</div>';
+    else if (m90.value < r.buffer) b = '<div class="banner warn">Il saldo' + (r.separate ? ' della banca' : '') + ' scende sotto il buffer di sicurezza (' + eur0(r.buffer) + ') il ' + fd(E.iso(m90.date)) + ': minimo ' + eur(m90.value) + '.</div>';
+    else b = '<div class="banner good">Nessun problema di liquidità nei prossimi 90 giorni (minimo ' + eur0(m90.value) + ' il ' + fd(E.iso(m90.date)) + ').</div>';
     var is = r.invSummary, ss = r.schSummary;
-    var k = '<div class="grid kpis">' + kpi('Saldo banca oggi', eur(r.bankBalance), r.pendingPaid > 0 ? 'in banca ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : 'in cassa contanti: ' + eur(r.cashBalance), '') +
-      kpi('Prelevabile dalla cassa oggi', eur(r.cash.today), 'solo contanti · orizzonte ' + Math.round(s.orizzonte) + ' giorni' + (r.fondo ? ', fondo cassa ' + eur0(r.fondo) : ''), r.cash.today > 0 ? 'good' : 'warn') +
-      kpi('Saldo banca minimo (90 giorni)', eur(m90.value), 'il ' + fd(E.iso(m90.date)), m90.value < 0 ? 'bad' : (m90.value < r.buffer ? 'warn' : '')) +
+    var k = '<div class="grid kpis">' + (!r.separate ? kpi('Liquidità attuale', eur(r.bankBalance), r.pendingPaid > 0 ? 'inserita ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : 'somma di tutti i conti', '') + kpi('Prelevabile oggi', eur(m.withdrawable), 'orizzonte ' + Math.round(s.orizzonte) + ' giorni, buffer ' + eur0(r.buffer), m.withdrawable > 0 ? 'good' : 'warn') : kpi('Saldo banca oggi', eur(r.bankBalance), r.pendingPaid > 0 ? 'in banca ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : 'in cassa contanti: ' + eur(r.cashBalance), '') +
+      kpi('Prelevabile dalla cassa oggi', eur(r.cash.today), 'solo contanti · orizzonte ' + Math.round(s.orizzonte) + ' giorni' + (r.fondo ? ', fondo cassa ' + eur0(r.fondo) : ''), r.cash.today > 0 ? 'good' : 'warn')) +
+      kpi(r.separate ? 'Saldo banca minimo (90 giorni)' : 'Saldo minimo (90 giorni)', eur(m90.value), 'il ' + fd(E.iso(m90.date)), m90.value < 0 ? 'bad' : (m90.value < r.buffer ? 'warn' : '')) +
       kpi('Fatture da pagare', eur(is.totalDue), is.overdueCount ? '<b style="color:var(--bad)">' + eur(is.overdue) + ' scadute (' + is.overdueCount + ')</b>' : 'nessuna scaduta', '') +
       kpi('Ricorrenti da pagare', eur(ss.total), ss.overdue ? '<b style="color:var(--bad)">' + eur(ss.overdue) + ' scadute</b>' : 'prossimi 30 gg: ' + eur0(ss.in30), '') +
       kpi('Budget acquisti oggi', eur(r.budgetToday), 'al netto di impegni e buffer', '') + '</div>';
@@ -485,7 +489,7 @@ window.ZIMURGO_CONFIG = {
     if (is.overdueCount) todo.push('<div class="it"><div class="t">' + is.overdueCount + ' fatture scadute non pagate<div class="m">Contate nel cashflow di oggi</div></div><button class="btn sm" data-a="go" data-p="fatt" data-st="scadute">Apri</button></div>');
     if (ss.overdue) todo.push('<div class="it"><div class="t">Pagamenti ricorrenti scaduti<div class="m">Segna "Pagato" se li hai già saldati</div></div><button class="btn sm" data-a="go" data-p="ric">Apri</button></div>');
     return head('Panoramica', 'Situazione al ' + fd(tiso()) + ' · ' + esc(s.nome)) + bankNote() + b + k +
-      '<div class="grid cols"><div class="card"><h2>Saldo banca previsto, 90 giorni' + '<span class="pill warn">linea tratteggiata = buffer</span></h2>' + lineChart(r.rows, r.buffer) + '</div>' +
+      '<div class="grid cols"><div class="card"><h2>' + (S.res.separate ? 'Saldo banca previsto' : 'Saldo previsto') + ', 90 giorni' + '<span class="pill warn">linea tratteggiata = buffer</span></h2>' + lineChart(r.rows, r.buffer) + '</div>' +
       '<div class="grid"><div class="card"><h2>Prossime uscite</h2><div class="list">' + up + '</div></div>' +
       '<div class="card"><h2>Da sistemare</h2><div class="list">' + (todo.join('') || '<div class="empty">Tutto in ordine.</div>') + '</div></div></div></div>';
   }
@@ -493,14 +497,14 @@ window.ZIMURGO_CONFIG = {
   function pFlow() {
     var r = S.res, rows = r.rows.slice(0, S.cfRange);
     var tabs = [30, 60, 90].map(function (n) { return '<button class="' + (S.cfRange === n ? 'on' : '') + '" data-a="range" data-n="' + n + '">' + n + ' giorni</button>'; }).join('');
-    var t = '<div class="tw"><table><thead><tr><th>Data</th><th>Giorno</th><th class="r">Saldo banca iniziale</th><th class="r">Incassi previsti</th><th class="r">Costi fissi e ricorrenti</th><th class="r">Fatture</th><th class="r">Saldo banca finale</th><th>Stato</th></tr></thead><tbody>' +
+    var t = '<div class="tw"><table><thead><tr><th>Data</th><th>Giorno</th><th class="r">Saldo iniziale</th><th class="r">Incassi previsti</th><th class="r">Costi fissi e ricorrenti</th><th class="r">Fatture</th><th class="r">Saldo finale</th><th>Stato</th></tr></thead><tbody>' +
       rows.map(function (x) {
         var k = x.state === 'Negativo' ? 'bad' : (x.state === 'Sotto buffer' ? 'warn' : 'good');
         return '<tr class="' + (x.i === 0 ? 'today' : '') + '"><td><a href="#" data-a="day" data-d="' + x.iso + '">' + fd(x.iso) + '</a></td><td>' + x.weekday + '</td><td class="r num">' + eur(x.start) + '</td>' +
           '<td class="r num"><a href="#" data-a="ovr" data-d="' + x.iso + '" title="Clic per modificare">' + eur(x.income) + '</a>' + (x.manualIncome ? ' ' + pill('manuale', 'acc') : '') + '</td>' +
           '<td class="r num">' + (x.costs ? eur(x.costs) : '–') + '</td><td class="r num">' + (x.invoices ? eur(x.invoices) : '–') + '</td><td class="r num"><b>' + eur(x.end) + '</b></td><td>' + pill(x.state, k) + '</td></tr>';
       }).join('') + '</tbody></table></div>';
-    return head('Cashflow previsionale', 'Saldo della banca giorno per giorno (incassi, acquisti, fatture, tasse). I contanti in cassa sono separati e servono solo per i prelievi dei soci. Clicca su un incasso per modificarlo, o su una data per vedere i dettagli.') + bankNote() + '<div class="card" style="margin-bottom:16px">' + lineChart(rows, r.buffer) + '</div><div class="tabs">' + tabs + '</div>' + t;
+    return head('Cashflow previsionale', 'Saldo giorno per giorno (incassi, acquisti, fatture, tasse).' + (S.res.separate ? ' I contanti in cassa sono separati e servono solo per i prelievi dei soci.' : '') + ' Clicca su un incasso per modificarlo, o su una data per vedere i dettagli.') + bankNote() + '<div class="card" style="margin-bottom:16px">' + lineChart(rows, r.buffer) + '</div><div class="tabs">' + tabs + '</div>' + t;
   }
 
   function pCal() {
@@ -634,14 +638,35 @@ window.ZIMURGO_CONFIG = {
   function fixFields(c) { c = c || { active: true }; return [{ n: 'name', l: 'Descrizione', v: c.name, req: 1, full: 1 }, { n: 'category', l: 'Categoria', v: c.category }, { n: 'day', l: 'Giorno del mese (1-31)', t: 'number', step: '1', v: c.day, req: 1 }, { n: 'monthly', l: 'Importo mensile (€)', t: 'number', v: c.monthly }, { n: 'annual', l: 'oppure importo annuale (€)', t: 'number', v: c.annual }, { n: 'active', l: 'Attivo', t: 'check', v: c.active }, { n: 'notes', l: 'Note', t: 'textarea', v: c.notes, full: 1 }]; }
 
   /* ---------- prelievi soci, budget acquisti, banca, impostazioni ---------- */
+  function pSociUnif() {
+    var r = S.res, s = sett(), mm = r.minima, sim = S.sim, simMin = mm.custom.value - sim;
+    var cards = [['30', mm.d30], ['60', mm.d60], ['90', mm.d90], [Math.round(s.orizzonte) + ' (orizzonte scelto)', mm.custom]].map(function (x) {
+      return kpi('Prelevabile, ' + x[0] + ' giorni', eur(x[1].withdrawable), 'a testa ' + eur(x[1].withdrawable / 2) + ' · minimo ' + eur0(x[1].value) + ' il ' + fds(x[1].date), x[1].withdrawable > 0 ? 'good' : 'warn');
+    }).join('');
+    var simMsg = !sim ? '' : (simMin >= r.buffer ? '<div class="banner good" style="margin:12px 0 0">Prelievo sostenibile: il saldo minimo resta ' + eur(simMin) + ', sopra il buffer.</div>' : '<div class="banner bad" style="margin:12px 0 0">Con questo prelievo scenderesti sotto il buffer intorno al ' + fd(E.iso(mm.custom.date)) + ' (minimo ' + eur(simMin) + '). Valuta un importo minore.</div>');
+    var plan = r.weeks.map(function (w) {
+      return '<tr><td>Sett. ' + w.n + '</td><td>' + fds(w.from) + ' – ' + fds(w.to) + '</td><td class="r num">' + eur0(w.minFrom) + '</td><td class="r num">' + eur0(w.already) + '</td><td class="r num"><b>' + eur(w.tranche) + '</b></td><td class="r num">' + eur(w.perPartner) + '</td><td class="r num">' + eur0(w.cumulative) + '</td><td class="center">' + w.month + '</td><td class="r num">' + eur0(w.goal) + '</td></tr>';
+    }).join('');
+    var P = r.partners, bal = Math.abs(P.diff) < 0.005 ? '<span class="pill good">Prelievi in pari tra i soci</span>' : (P.diff > 0 ? esc(s.socio2) + ' deve ancora prelevare <b>' + eur(P.diff) + '</b> per pareggiare con ' + esc(s.socio1) : esc(s.socio1) + ' deve ancora prelevare <b>' + eur(-P.diff) + '</b> per pareggiare con ' + esc(s.socio2));
+    var hist = byKey(S.d.withdrawals || [], 'day').reverse().map(function (w) {
+      return '<tr><td class="num">' + fd(w.day) + '</td><td>' + esc(w.partner) + '</td><td class="r num">' + eur(w.amount) + '</td><td>' + esc(w.notes) + '</td><td><button class="btn sm danger" data-a="delW" data-id="' + w.id + '">Elimina</button></td></tr>';
+    }).join('') || '<tr><td colspan="5" class="empty">Nessun prelievo registrato.</td></tr>';
+    return head('Prelievi soci', 'Quanto si può prelevare restando sopra il buffer di sicurezza (' + eur0(r.buffer) + '), sulla base del cashflow previsto.') + '<div class="grid kpis">' + cards + '</div>' +
+      '<div class="card" style="margin-bottom:16px"><h2>Simulatore di prelievo</h2><label>Importo che vuoi prelevare oggi (€) <input type="number" step="0.01" min="0" value="' + (sim || '') + '" data-c="sim" style="width:160px;margin-left:8px"></label>' + simMsg + '<p class="muted" style="margin-bottom:0">Il simulatore riduce anche il budget acquisti disponibile.</p></div>' +
+      '<div class="card" style="margin-bottom:16px"><h2>Piano a tranche settimanali (obiettivo ' + eur0(s.obiettivo) + '/mese a testa)</h2><div class="tw"><table><thead><tr><th>Settimana</th><th>Periodo</th><th class="r">Liquidità minima da qui</th><th class="r">Già allocato</th><th class="r">Tranche</th><th class="r">A testa</th><th class="r">Cumulato</th><th class="center">Mese</th><th class="r">Obiettivo cumulato</th></tr></thead><tbody>' + plan + '</tbody></table></div><p class="muted" style="margin-bottom:0">' + (r.firstTranche ? 'Prima tranche possibile: <b>' + fd(E.iso(r.firstTranche.from)) + '</b>, ' + eur(r.firstTranche.tranche) + '.' : 'Nessuna tranche possibile nei prossimi 90 giorni mantenendo il buffer.') + ' Lo stesso margine serve anche al budget acquisti: se lo usi per un acquisto, non è più disponibile per i prelievi.</p></div>' +
+      '<div class="head"><div><h2>Storico prelievi effettuati</h2><p class="muted" style="margin:4px 0 0">' + esc(s.socio1) + ': <b class="num">' + eur(P.p1) + '</b> · ' + esc(s.socio2) + ': <b class="num">' + eur(P.p2) + '</b> · ' + bal + '</p></div><button class="btn pri" data-a="newW">+ Registra prelievo</button></div>' +
+      '<div class="tw"><table><thead><tr><th>Data</th><th>Socio</th><th class="r">Importo</th><th>Note</th><th></th></tr></thead><tbody>' + hist + '</tbody></table></div>';
+  }
+
   function pSoci() {
+    if (!S.res.separate) return pSociUnif();
     var r = S.res, s = sett(), mm = r.minima, sim = S.sim, simMin = r.cash.today - sim, cs = r.cash;
     var cards = [['oggi', { value: cs.balance, withdrawable: cs.today }], ['30 giorni', cs.d30], ['60 giorni', cs.d60], ['90 giorni', cs.d90]].map(function (x) {
       return kpi('Contanti prelevabili, ' + x[0], eur(x[1].withdrawable), 'a testa ' + eur(x[1].withdrawable / 2) + ' · in cassa ' + eur0(x[1].value), x[1].withdrawable > 0 ? 'good' : 'warn');
     }).join('');
     var simMsg = !sim ? '' : (simMin >= 0 ? '<div class="banner good" style="margin:12px 0 0">Prelievo sostenibile: in cassa restano almeno ' + eur(simMin + r.fondo) + '.</div>' : '<div class="banner bad" style="margin:12px 0 0">In cassa non ci sono abbastanza contanti: mancano ' + eur(-simMin) + (r.fondo ? ' (tenendo un fondo cassa di ' + eur0(r.fondo) + ')' : '') + '. Valuta un importo minore.</div>');
     var plan = r.weeks.map(function (w) {
-      return '<tr><td>Sett. ' + w.n + '</td><td>' + fds(w.from) + ' – ' + fds(w.to) + '</td><td class="r num">' + eur0(w.minFrom) + '</td><td class="r num">' + eur0(w.already) + '</td><td class="r num"><b>' + eur(w.tranche) + '</b></td><td class="r num">' + eur(w.perPartner) + '</td><td class="r num">' + eur0(w.cumulative) + '</td><td class="center">' + w.month + '</td><td class="r num">' + eur0(w.goal) + '</td><td>' + (w.late ? pill('in ritardo ' + eur0(w.late), 'warn') : pill('in pari', 'good')) + '</td></tr>';
+      return '<tr><td>Sett. ' + w.n + '</td><td>' + fds(w.from) + ' – ' + fds(w.to) + '</td><td class="r num">' + eur0(w.minFrom) + '</td><td class="r num">' + eur0(w.already) + '</td><td class="r num"><b>' + eur(w.tranche) + '</b></td><td class="r num">' + eur(w.perPartner) + '</td><td class="r num">' + eur0(w.cumulative) + '</td><td class="center">' + w.month + '</td><td class="r num">' + eur0(w.goal) + '</td></tr>';
     }).join('');
     var P = r.partners, bal = Math.abs(P.diff) < 0.005 ? '<span class="pill good">Prelievi in pari tra i soci</span>' : (P.diff > 0 ? esc(s.socio2) + ' deve ancora prelevare <b>' + eur(P.diff) + '</b> per pareggiare con ' + esc(s.socio1) : esc(s.socio1) + ' deve ancora prelevare <b>' + eur(-P.diff) + '</b> per pareggiare con ' + esc(s.socio2));
     var hist = byKey(S.d.withdrawals || [], 'day').reverse().map(function (w) {
@@ -649,7 +674,7 @@ window.ZIMURGO_CONFIG = {
     }).join('') || '<tr><td colspan="5" class="empty">Nessun prelievo registrato.</td></tr>';
     return head('Prelievi soci', 'I prelievi dei soci escono solo dalla cassa contanti (' + eur(r.cashBalance) + ' oggi). Se versi contanti in banca, aggiorna i due saldi in Banca e cassa.' + (r.fondo ? ' Fondo cassa da lasciare: ' + eur0(r.fondo) + '.' : '') + '') + '<div class="grid kpis">' + cards + '</div>' +
       '<div class="card" style="margin-bottom:16px"><h2>Simulatore di prelievo</h2><label>Importo che vuoi prelevare oggi (€) <input type="number" step="0.01" min="0" value="' + (sim || '') + '" data-c="sim" style="width:160px;margin-left:8px"></label>' + simMsg + '</div>' +
-      '<div class="card" style="margin-bottom:16px"><h2>Piano a tranche settimanali (obiettivo ' + eur0(s.obiettivo) + '/mese a testa)</h2><div class="tw"><table><thead><tr><th>Settimana</th><th>Periodo</th><th class="r">Contanti disponibili da qui</th><th class="r">Già allocato</th><th class="r">Tranche</th><th class="r">A testa</th><th class="r">Cumulato</th><th class="center">Mese</th><th class="r">Obiettivo cumulato</th><th>Stato</th></tr></thead><tbody>' + plan + '</tbody></table></div><p class="muted" style="margin-bottom:0">' + (r.firstTranche ? 'Prima tranche possibile: <b>' + fd(E.iso(r.firstTranche.from)) + '</b>, ' + eur(r.firstTranche.tranche) + '.' : 'Nessuna tranche possibile nei prossimi 90 giorni con i contanti previsti.') + '  I prelievi non toccano il conto in banca: il budget acquisti resta separato.</p></div>' +
+      '<div class="card" style="margin-bottom:16px"><h2>Piano a tranche settimanali (obiettivo ' + eur0(s.obiettivo) + '/mese a testa)</h2><div class="tw"><table><thead><tr><th>Settimana</th><th>Periodo</th><th class="r">Contanti disponibili da qui</th><th class="r">Già allocato</th><th class="r">Tranche</th><th class="r">A testa</th><th class="r">Cumulato</th><th class="center">Mese</th><th class="r">Obiettivo cumulato</th></tr></thead><tbody>' + plan + '</tbody></table></div><p class="muted" style="margin-bottom:0">' + (r.firstTranche ? 'Prima tranche possibile: <b>' + fd(E.iso(r.firstTranche.from)) + '</b>, ' + eur(r.firstTranche.tranche) + '.' : 'Nessuna tranche possibile nei prossimi 90 giorni con i contanti previsti.') + '  I prelievi non toccano il conto in banca: il budget acquisti resta separato.</p></div>' +
       '<div class="head"><div><h2>Storico prelievi effettuati</h2><p class="muted" style="margin:4px 0 0">' + esc(s.socio1) + ': <b class="num">' + eur(P.p1) + '</b> · ' + esc(s.socio2) + ': <b class="num">' + eur(P.p2) + '</b> · ' + bal + '</p></div><button class="btn pri" data-a="newW">+ Registra prelievo</button></div>' +
       '<div class="tw"><table><thead><tr><th>Data</th><th>Socio</th><th class="r">Importo</th><th>Note</th><th></th></tr></thead><tbody>' + hist + '</tbody></table></div>';
   }
@@ -677,7 +702,7 @@ window.ZIMURGO_CONFIG = {
       '<p class="muted" style="margin:10px 0 0">Prova ogni data dei prossimi ' + S.res.rows.length + ' giorni come giorno del primo pagamento. Margine di sicurezza: ' + eur(buf) + ' (da Impostazioni).</p></div>';
     var noDue = (S.d.invoices || []).filter(function (f) { return f.status === 'da_pagare' && !f.due; }), noDueTot = noDue.reduce(function (t, f) { return t + Number(f.amount); }, 0);
     var warn = (noDue.length ? '<div class="banner warn">' + (noDue.length === 1 ? '1 fattura da pagare non ha la scadenza' : noDue.length + ' fatture da pagare non hanno la scadenza') + ' (' + eur(noDueTot) + '): non ' + (noDue.length === 1 ? 'è' : 'sono') + ' nel cashflow, quindi il risultato può essere più ottimistico del reale. Inserisci le scadenze in Fatture.</div>' : '') +
-      '<div class="banner" style="background:var(--accent-soft);color:var(--text)">Si usa solo il conto in banca. Gli incassi sono la stima delle Impostazioni (' + eur(sett().incasso) + ' al giorno, chiuso il ' + esc(sett().chiusura) + ') più le modifiche manuali nel Cashflow. Il risultato è affidabile quanto questa stima.</div>';
+      '<div class="banner" style="background:var(--accent-soft);color:var(--text)">' + (S.res.separate ? 'Si usa solo il conto in banca. ' : '') + 'Gli incassi sono la stima delle Impostazioni (' + eur(sett().incasso) + ' al giorno, chiuso il ' + esc(sett().chiusura) + ') più le modifiche manuali nel Cashflow. Il risultato è affidabile quanto questa stima.</div>';
     if (!A) return head('Simulatore acquisto anticipato', 'Quando puoi pagare un acquisto senza scendere sotto il margine di sicurezza.') + form + warn + '<div class="card empty">Inserisci un importo per iniziare.</div>';
     var first = res.filter(function (x) { return x.ok; })[0], best = res.slice().sort(function (x, y) { return y.min - x.min || x.k - y.k; })[0];
     var allBad = !first, nowCap = Math.max(0, base.value - buf);
@@ -701,19 +726,19 @@ window.ZIMURGO_CONFIG = {
     var r = S.res, rows = r.weeks.map(function (w) {
       return '<tr><td>Sett. ' + w.n + '</td><td>' + fds(w.from) + ' – ' + fds(w.to) + '</td><td class="r num">' + eur0(w.startBal) + '</td><td class="r num">' + eur0(w.income) + '</td><td class="r num">' + eur0(w.invoices) + '</td><td class="r num">' + eur0(w.costs) + '</td><td class="r num">' + eur0(w.endBal) + '</td><td class="r num"><b>' + eur0(w.budget) + '</b></td></tr>';
     }).join('');
-    return head('Budget acquisti', 'Quanto puoi spendere in merce, al netto di fatture, costi fissi, ricorrenti, buffer di sicurezza, sul conto in banca. I prelievi dei soci vengono dalla cassa contanti e non lo riducono.') +
-      '<div class="grid kpis">' + kpi('Budget acquisti disponibile oggi', eur(r.budgetToday), 'saldo banca minimo 90 gg − buffer', r.budgetToday > 0 ? 'good' : 'warn') + kpi('Saldo minimo (90 giorni)', eur(r.minima.d90.value), 'il ' + fd(E.iso(r.minima.d90.date)), '') + kpi('Buffer di sicurezza', eur(r.buffer), '', '') + '</div>' +
+    return head('Budget acquisti', 'Quanto puoi spendere in merce, al netto di fatture, costi fissi, ricorrenti, buffer di sicurezza' + (S.res.separate ? ', sul conto in banca. I prelievi dei soci vengono dalla cassa contanti e non lo riducono.' : ' e dell\'eventuale prelievo simulato.') + '') +
+      '<div class="grid kpis">' + kpi('Budget acquisti disponibile oggi', eur(r.budgetToday), r.separate ? 'saldo banca minimo 90 gg − buffer' : (S.sim ? 'dopo il prelievo simulato di ' + eur0(S.sim) : 'saldo minimo 90 gg − buffer'), r.budgetToday > 0 ? 'good' : 'warn') + kpi('Saldo minimo (90 giorni)', eur(r.minima.d90.value), 'il ' + fd(E.iso(r.minima.d90.date)), '') + kpi('Buffer di sicurezza', eur(r.buffer), '', '') + '</div>' +
       '<div class="tw"><table><thead><tr><th>Settimana</th><th>Periodo</th><th class="r">Saldo iniziale</th><th class="r">Incassi</th><th class="r">Fatture</th><th class="r">Costi fissi e ricorrenti</th><th class="r">Saldo finale</th><th class="r">Budget acquisti disponibile</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<p class="muted">Il budget settimanale è cumulativo: è il minimo sicuro da oggi a fine settimana, quindi di norma non cresce se una settimana successiva è più stretta.</p>';
   }
   function pBanca() {
     var a = byKey(S.d.accounts || [], 'sort'), tot = S.res.liquidity;
     var rows = a.map(function (x) {
-      return '<tr><td>' + esc(x.name) + '</td><td>' + (E.kindOf(x) === 'cassa' ? pill('Cassa contanti', 'warn') : pill('Banca', 'acc')) + '</td><td class="r"><input type="number" step="0.01" data-c="acc" data-f="balance" data-id="' + x.id + '" value="' + x.balance + '" style="width:140px;text-align:right"></td><td><input type="date" data-c="acc" data-f="updated_on" data-id="' + x.id + '" value="' + (x.updated_on || '') + '"></td><td>' + esc(x.notes) + '</td><td><button class="btn sm" data-a="editAcc" data-id="' + x.id + '">Modifica</button></td></tr>';
+      return '<tr><td>' + esc(x.name) + '</td><td>' + (S.res.separate ? (E.kindOf(x) === 'cassa' ? pill('Cassa contanti', 'warn') : pill('Banca', 'acc')) : '') + '</td><td class="r"><input type="number" step="0.01" data-c="acc" data-f="balance" data-id="' + x.id + '" value="' + x.balance + '" style="width:140px;text-align:right"></td><td><input type="date" data-c="acc" data-f="updated_on" data-id="' + x.id + '" value="' + (x.updated_on || '') + '"></td><td>' + esc(x.notes) + '</td><td><button class="btn sm" data-a="editAcc" data-id="' + x.id + '">Modifica</button></td></tr>';
     }).join('');
-    return head('Banca e cassa', 'Banca per acquisti e fatture, cassa contanti per i prelievi dei soci. Scrivi in "Saldo valido al" il giorno a cui si riferisce il dato della banca: le fatture che segni pagate dopo quella data vengono sottratte in automatico dal saldo.', '<button class="btn pri" data-a="newAcc">+ Nuovo conto</button>') +
-      '<div class="grid kpis">' + kpi('Banca', eur(S.res.bankBalance), 'per acquisti, fatture, tasse', '') + kpi('Cassa contanti', eur(S.res.cashBalance), 'per i prelievi dei soci', '') + kpi('Totale', eur(tot + S.res.cashBalance), '', '') + '</div>' +
-      '<div class="tw"><table><thead><tr><th>Conto</th><th>Tipo</th><th class="r">Saldo attuale</th><th>Saldo valido al</th><th>Note</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+    return head('Banca e cassa', (S.res.separate ? 'Banca per acquisti e fatture, cassa contanti per i prelievi dei soci. ' : 'Tutti i conti insieme. ') + 'Scrivi in "Saldo valido al" il giorno a cui si riferisce il dato della banca: le fatture che segni pagate dopo quella data vengono sottratte in automatico dal saldo.', '<button class="btn pri" data-a="newAcc">+ Nuovo conto</button>') +
+      '<div class="grid kpis">' + (S.res.separate ? kpi('Banca', eur(S.res.bankBalance), 'per acquisti, fatture, tasse', '') + kpi('Cassa contanti', eur(S.res.cashBalance), 'per i prelievi dei soci', '') + kpi('Totale', eur(tot + S.res.cashBalance), '', '') : kpi('Liquidità totale', eur(S.res.bankReported), 'somma di tutti i conti', '')) + '</div>' +
+      '<div class="tw"><table><thead><tr><th>Conto</th><th>' + (S.res.separate ? 'Tipo' : '') + '</th><th class="r">Saldo attuale</th><th>Saldo valido al</th><th>Note</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
   /* ---------- storico saldi ---------- */
   var MESI = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
@@ -725,7 +750,7 @@ window.ZIMURGO_CONFIG = {
       var last = new Date(y, m, 0).getDate(), end = y + '-' + (m < 10 ? '0' : '') + m + '-' + (last < 10 ? '0' : '') + last;
       if (end > t) end = t;
       var per = {}; H.forEach(function (h) { if (h.day <= end) per[h.account_name] = h; });
-      var b = null, c = null; Object.keys(per).forEach(function (k) { var h = per[k], v = Number(h.balance); if (h.kind === 'cassa') c = (c || 0) + v; else b = (b || 0) + v; });
+      var b = null, c = null; Object.keys(per).forEach(function (k) { var h = per[k], v = Number(h.balance); if (h.kind === 'cassa' && S.res.separate) c = (c || 0) + v; else b = (b || 0) + v; });
       out.push({ y: y, m: m, key: y + '-' + m, label: MESI[m - 1] + ' ' + String(y).slice(2), end: end, banca: b, cassa: c, tot: (b == null && c == null) ? null : (b || 0) + (c || 0) });
       m++; if (m > 12) { m = 1; y++; }
     }
@@ -744,24 +769,24 @@ window.ZIMURGO_CONFIG = {
       return '<path d="' + d + '" fill="none" stroke="' + col + '" stroke-width="2.2" stroke-linejoin="round"/>' + dots;
     };
     return '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Storico saldi banca e cassa">' + g + '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="var(--bad)"/>' + line('banca', 'var(--accent)') + line('cassa', 'var(--warn)') + '</svg>' +
-      '<p class="muted" style="margin:6px 0 0"><span class="dot" style="background:var(--accent)"></span> Banca &nbsp; <span class="dot" style="background:var(--warn)"></span> Cassa contanti &nbsp; · valore a fine mese (l\'ultimo saldo registrato fino a quella data). Passa il cursore o tocca un punto per la cifra.</p>';
+      '<p class="muted" style="margin:6px 0 0">' + (S.res.separate ? '<span class="dot" style="background:var(--accent)"></span> Banca &nbsp; <span class="dot" style="background:var(--warn)"></span> Cassa contanti &nbsp; · ' : '') + 'valore a fine mese (l\'ultimo saldo registrato fino a quella data). Passa il cursore o tocca un punto per la cifra.</p>';
   }
   function pSto() {
     var all = stoSeries(), R = S.sto.range, ser = R ? all.slice(-R) : all, byKeyM = {}; all.forEach(function (p) { byKeyM[p.key] = p; });
     var dl = function (cur, prev) { if (cur == null || prev == null) return '<span class="muted">–</span>'; var d = cur - prev; return '<span style="color:var(--' + (d >= 0 ? 'good' : 'bad') + ')">' + (d >= 0 ? '+' : '') + eur0(d) + '</span>'; };
     var rows = ser.slice().reverse().map(function (p, ix) {
       var prev = byKeyM[(p.m === 1 ? p.y - 1 : p.y) + '-' + (p.m === 1 ? 12 : p.m - 1)], yoy = byKeyM[(p.y - 1) + '-' + p.m], f = function (v) { return v == null ? '<span class="muted">–</span>' : eur(v); };
-      return '<tr><td><b>' + p.label + '</b>' + (p.end === tiso() ? ' <span class="muted">(oggi)</span>' : '') + '</td><td class="r num">' + f(p.banca) + '</td><td class="r num">' + f(p.cassa) + '</td><td class="r num"><b>' + f(p.tot) + '</b></td><td class="r num">' + dl(p.tot, prev && prev.tot) + '</td><td class="r num">' + dl(p.tot, yoy && yoy.tot) + '</td><td class="r num">' + dl(p.banca, yoy && yoy.banca) + '</td><td class="r num">' + dl(p.cassa, yoy && yoy.cassa) + '</td></tr>';
+      return '<tr><td><b>' + p.label + '</b>' + (p.end === tiso() ? ' <span class="muted">(oggi)</span>' : '') + '</td><td class="r num">' + (S.res.separate ? f(p.banca) + '</td><td class="r num">' + f(p.cassa) + '</td><td class="r num"><b>' + f(p.tot) + '</b></td><td class="r num">' + dl(p.tot, prev && prev.tot) + '</td><td class="r num">' + dl(p.tot, yoy && yoy.tot) + '</td><td class="r num">' + dl(p.banca, yoy && yoy.banca) + '</td><td class="r num">' + dl(p.cassa, yoy && yoy.cassa) : '<b>' + f(p.tot) + '</b></td><td class="r num">' + dl(p.tot, prev && prev.tot) + '</td><td class="r num">' + dl(p.tot, yoy && yoy.tot)) + '</td></tr>';
     }).join('') || '<tr><td colspan="8" class="empty">Nessun dato storico.</td></tr>';
     var opt = function (v, l) { return '<option value="' + v + '"' + (R === v ? ' selected' : '') + '>' + l + '</option>'; };
     var hist = byKey(S.d.balance_history || [], 'day').reverse().slice(0, 40).map(function (h) {
       return '<tr><td class="num">' + fd(h.day) + '</td><td>' + esc(h.account_name) + '</td><td>' + (h.kind === 'cassa' ? 'Cassa' : 'Banca') + '</td><td class="r num">' + eur(h.balance) + '</td><td><button class="btn sm danger" data-a="delSto" data-id="' + h.id + '">Elimina</button></td></tr>';
     }).join('');
     var last = all.length ? all[all.length - 1] : null;
-    var kp = last ? '<div class="grid kpis">' + kpi('Banca oggi', last.banca == null ? '–' : eur(last.banca), '', '') + kpi('Cassa oggi', last.cassa == null ? '–' : eur(last.cassa), '', '') + kpi('Mesi di storico', String(all.length), 'dal ' + all[0].label, '') + '</div>' : '';
-    return head('Storico saldi', 'Come sono cambiati nel tempo il saldo della banca e quello della cassa. Ogni volta che aggiorni un saldo viene salvato qui in automatico: dopo un anno puoi confrontare gli stessi mesi.', '<button class="btn" data-a="stoCsv">Scarica CSV</button><button class="btn pri" data-a="newSto">+ Saldo di un giorno passato</button>') + kp +
+    var kp = last ? '<div class="grid kpis">' + (S.res.separate ? kpi('Banca oggi', last.banca == null ? '–' : eur(last.banca), '', '') + kpi('Cassa oggi', last.cassa == null ? '–' : eur(last.cassa), '', '') : kpi('Saldo oggi', last.tot == null ? '–' : eur(last.tot), '', '')) + kpi('Mesi di storico', String(all.length), 'dal ' + all[0].label, '') + '</div>' : '';
+    return head('Storico saldi', (S.res.separate ? 'Come sono cambiati nel tempo il saldo della banca e quello della cassa. ' : 'Come è cambiato nel tempo il saldo dei conti. ') + 'Ogni volta che aggiorni un saldo viene salvato qui in automatico: dopo un anno puoi confrontare gli stessi mesi.', '<button class="btn" data-a="stoCsv">Scarica CSV</button><button class="btn pri" data-a="newSto">+ Saldo di un giorno passato</button>') + kp +
       '<div class="card" style="margin-bottom:16px"><h2>Andamento <label style="font-weight:400;font-size:13px;margin-left:10px">Periodo <select data-c="stoR">' + opt(12, 'Ultimi 12 mesi') + opt(24, 'Ultimi 24 mesi') + opt(0, 'Tutto') + '</select></label></h2>' + stoChart(ser) + '</div>' +
-      '<div class="tw" style="margin-bottom:16px"><table><thead><tr><th>Mese</th><th class="r">Banca</th><th class="r">Cassa</th><th class="r">Totale</th><th class="r">Totale vs mese prima</th><th class="r">Totale vs anno prima</th><th class="r">Banca vs anno prima</th><th class="r">Cassa vs anno prima</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="tw" style="margin-bottom:16px"><table>' + (S.res.separate ? '<thead><tr><th>Mese</th><th class="r">Banca</th><th class="r">Cassa</th><th class="r">Totale</th><th class="r">Totale vs mese prima</th><th class="r">Totale vs anno prima</th><th class="r">Banca vs anno prima</th><th class="r">Cassa vs anno prima</th></tr></thead>' : '<thead><tr><th>Mese</th><th class="r">Saldo</th><th class="r">vs mese prima</th><th class="r">vs anno prima</th></tr></thead>') + '<tbody>' + rows + '</tbody></table></div>' +
       '<details><summary class="muted" style="cursor:pointer;margin-bottom:8px">Saldi registrati (ultimi 40)</summary><div class="tw"><table><thead><tr><th>Data</th><th>Conto</th><th>Tipo</th><th class="r">Saldo</th><th></th></tr></thead><tbody>' + hist + '</tbody></table></div></details>';
   }
 
@@ -783,11 +808,11 @@ window.ZIMURGO_CONFIG = {
     var r = S.res, t = tiso(), C = byKey(S.d.balance_checks || [], 'day').reverse();
     var rows = C.map(function (c) {
       var d = Number(c.diff), col = Math.abs(d) < 0.5 ? 'good' : (Math.abs(d) < 100 ? 'warn' : 'bad');
-      return '<tr><td class="num">' + fd(c.day) + '</td><td>' + (c.kind === 'cassa' ? 'Cassa' : 'Banca') + '</td><td class="r num">' + eur(c.expected) + '</td><td class="r num">' + eur(c.actual) + '</td><td class="r num"><b style="color:var(--' + (col === 'good' ? 'good' : (col === 'warn' ? 'warn' : 'bad')) + ')">' + (d > 0 ? '+' : '') + eur(d) + '</b></td><td>' + (c.aligned ? pill('saldo allineato', 'good') : '') + '</td><td>' + esc(c.note) + '</td><td><button class="btn sm danger" data-a="delCtl" data-id="' + c.id + '">Elimina</button></td></tr>';
+      return '<tr><td class="num">' + fd(c.day) + '</td><td>' + (c.kind === 'cassa' ? 'Cassa' : (S.res.separate ? 'Banca' : 'Totale')) + '</td><td class="r num">' + eur(c.expected) + '</td><td class="r num">' + eur(c.actual) + '</td><td class="r num"><b style="color:var(--' + (col === 'good' ? 'good' : (col === 'warn' ? 'warn' : 'bad')) + ')">' + (d > 0 ? '+' : '') + eur(d) + '</b></td><td>' + (c.aligned ? pill('saldo allineato', 'good') : '') + '</td><td>' + esc(c.note) + '</td><td><button class="btn sm danger" data-a="delCtl" data-id="' + c.id + '">Elimina</button></td></tr>';
     }).join('') || '<tr><td colspan="8" class="empty">Nessun controllo registrato.</td></tr>';
     var last = C[0];
     return head('Controllo saldi', 'Confronta quello che il gestionale stima con il saldo vero letto in banca o contato in cassa. La differenza ti dice se manca qualche pagamento o incasso.', '<button class="btn pri" data-a="newCtl">+ Nuovo controllo</button>') +
-      '<div class="grid kpis">' + kpi('Banca stimata oggi', eur(expectedAt('banca', t)), 'saldo inserito ' + eur0(r.bankReported) + (r.pendingPaid ? ' − ' + eur0(r.pendingPaid) + ' già pagati' : ''), '') + kpi('Cassa stimata oggi', eur(expectedAt('cassa', t)), 'saldo inserito ' + eur0(r.cashBalance), '') +
+      '<div class="grid kpis">' + kpi(r.separate ? 'Banca stimata oggi' : 'Saldo stimato oggi', eur(expectedAt('banca', t)), 'saldo inserito ' + eur0(r.bankReported) + (r.pendingPaid ? ' − ' + eur0(r.pendingPaid) + ' già pagati' : ''), '') + (r.separate ? kpi('Cassa stimata oggi', eur(expectedAt('cassa', t)), 'saldo inserito ' + eur0(r.cashBalance), '') : '') +
       kpi('Ultimo controllo', last ? fd(last.day) : '–', last ? (Number(last.diff) > 0 ? '+' : '') + eur(last.diff) + ' di differenza' : 'fai il primo controllo', last ? (Math.abs(last.diff) < 0.5 ? 'good' : 'warn') : '') + '</div>' +
       '<div class="card" style="margin-bottom:16px"><h2>Come si usa</h2><p class="muted" style="margin:0">Una volta al mese (o quando vuoi) apri l\'homebanking, premi <b>+ Nuovo controllo</b>, scrivi il saldo e la data a cui si riferisce. Il gestionale calcola la differenza. Se è zero o pochi euro, i dati sono affidabili. Se è grande, manca un pagamento o un incasso: scegli "Allinea anche il saldo" per ripartire dal valore vero, e scrivi una nota su cosa era.</p></div>' +
       '<div class="tw"><table><thead><tr><th>Data</th><th>Conto</th><th class="r">Stimato</th><th class="r">Reale</th><th class="r">Differenza</th><th></th><th>Nota</th><th></th></tr></thead><tbody>' + rows + '</tbody></table></div>';
@@ -820,7 +845,7 @@ window.ZIMURGO_CONFIG = {
     return head('Impostazioni', 'Parametri condivisi: li vede e li modifica chiunque abbia accesso.') +
       '<div class="grid cols2"><div class="card"><h2>Parametri</h2><form class="form" id="sf">' + f('nome', 'Nome attività', s.nome) + f('buffer', 'Buffer di sicurezza (€)', s.buffer, 'number') + f('orizzonte', 'Orizzonte prelievi (giorni, max 90)', s.orizzonte, 'number', ' min="1" max="90"') +
       f('incasso', 'Incasso medio giornaliero previsto (€)', s.incasso, 'number') + '<label>Giorno di chiusura<select name="chiusura">' + days.map(function (d) { return '<option' + (d === s.chiusura ? ' selected' : '') + '>' + d + '</option>'; }).join('') + '<option' + (s.chiusura === 'Nessuno' ? ' selected' : '') + '>Nessuno</option></select></label>' +
-      f('fondo_cassa', 'Fondo cassa da non prelevare (€)', s.fondo_cassa, 'number') + f('obiettivo', 'Obiettivo prelievo a testa, al mese (€)', s.obiettivo, 'number') + f('socio1', 'Nome socio 1', s.socio1) + f('socio2', 'Nome socio 2', s.socio2) + '<div class="full bar"><button class="btn pri">Salva impostazioni</button></div></form></div>' +
+      '<label class="full" style="flex-direction:row;align-items:center;gap:10px"><input type="checkbox" name="separa_cassa"' + (s.separa_cassa === false || s.separa_cassa === 'false' ? '' : ' checked') + ' style="width:20px;height:20px"> Tieni separati banca e contanti (budget acquisti dalla banca, prelievi soci dalla cassa)</label>' + (S.res.separate ? f('fondo_cassa', 'Fondo cassa da non prelevare (€)', s.fondo_cassa, 'number') : '') + f('obiettivo', 'Obiettivo prelievo a testa, al mese (€)', s.obiettivo, 'number') + f('socio1', 'Nome socio 1', s.socio1) + f('socio2', 'Nome socio 2', s.socio2) + '<div class="full bar"><button class="btn pri">Salva impostazioni</button></div></form></div>' +
       '<div class="grid"><div class="card"><h2>Utenti con accesso</h2><div class="list">' + users + '</div><form class="tools" id="mf2" style="margin:14px 0 0"><input name="email" type="email" placeholder="email@esempio.it" required style="flex:1"><button class="btn">Aggiungi</button></form><p class="muted" style="margin:8px 0 0">La persona crea il proprio account dalla pagina di accesso usando questa email.</p></div>' +
       '<div class="card"><h2>Backup e account</h2><p class="muted" style="margin-top:0">Scarica una copia di tutti i dati in un file.</p><div class="actions"><button class="btn" data-a="backup">Scarica backup (JSON)</button><button class="btn" data-a="logout">Esci (' + esc(uid()) + ')</button></div></div></div></div>';
   }
@@ -836,17 +861,24 @@ window.ZIMURGO_CONFIG = {
         save(t, id, t === 'invoices' ? { status: 'pagata', paid_on: o.paid_on } : { paid: true, paid_on: o.paid_on }); toast('Segnato come pagato');
       });
   }
+  function accFields(a) {
+    var f = [{ n: 'name', l: 'Nome', v: a ? a.name : '', req: 1, full: 1 }];
+    if (S.res.separate) f.push({ n: 'kind', l: 'Tipo', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: a ? E.kindOf(a) : 'banca' });
+    f.push({ n: 'balance', l: 'Saldo (€)', t: 'number', v: a ? a.balance : 0, req: 1 }, { n: 'updated_on', l: 'Saldo valido al', t: 'date', v: a ? a.updated_on : tiso() }, { n: 'notes', l: 'Note', v: a ? a.notes : '', full: 1 });
+    return f;
+  }
   var A = {
     newCtl: function () {
-      openForm('Nuovo controllo saldo', [{ n: 'kind', l: 'Conto', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: 'banca' }, { n: 'day', l: 'Saldo reale valido al', t: 'date', v: tiso(), req: 1 }, { n: 'actual', l: 'Saldo reale (€): quello letto in banca o contato in cassa', t: 'number', req: 1, full: 1 }, { n: 'align', l: 'Allinea anche il saldo del gestionale', t: 'check', v: true }, { n: 'note', l: 'Nota (es. "commissioni non registrate")', full: 1 }],
+      openForm('Nuovo controllo saldo', (S.res.separate ? [{ n: 'kind', l: 'Conto', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: 'banca' }] : []).concat([{ n: 'day', l: 'Saldo reale valido al', t: 'date', v: tiso(), req: 1 }, { n: 'actual', l: 'Saldo reale (€): quello letto in banca o contato in cassa', t: 'number', req: 1, full: 1 }, { n: 'align', l: 'Allinea anche il saldo del gestionale', t: 'check', v: true }, { n: 'note', l: 'Nota (es. "commissioni non registrate")', full: 1 }]),
         function (o) {
+          o.kind = o.kind || 'banca';
           if (!o.day || +o.day.slice(0, 4) < 2000 || o.actual === '' || o.actual == null) { toast('Compila data e saldo'); return; }
           var exp = expectedAt(o.kind, o.day), act = Number(o.actual) || 0, diff = Math.round((act - exp) * 100) / 100, align = !!o.align;
           var accs = byKey(S.d.accounts || [], 'sort').filter(function (a) { return E.kindOf(a) === o.kind; });
           db('balance_checks').insert([{ day: o.day, kind: o.kind, expected: Math.round(exp * 100) / 100, actual: act, diff: diff, aligned: align && !!accs[0], note: o.note || null, created_by: uid() }]).then(function (r) {
             ok(r, 'Differenza: ' + (diff > 0 ? '+' : '') + eur(diff));
             return loadTable('balance_checks').then(function () {
-              if (align && accs[0]) save('accounts', accs[0].id, { balance: act, updated_on: o.day }); else { recompute(); render(); }
+              if (align && accs[0]) save('accounts', accs[0].id, { balance: Math.round((Number(accs[0].balance) + act - (o.kind === 'cassa' ? S.res.cashBalance : S.res.bankReported)) * 100) / 100, updated_on: o.day }); else { recompute(); render(); }
             });
           });
         });
@@ -855,15 +887,15 @@ window.ZIMURGO_CONFIG = {
     logReload: function () { S.audit = undefined; render(); },
     newSto: function () {
       var acc = byKey(S.d.accounts || [], 'sort');
-      openForm('Saldo di un giorno passato', [{ n: 'day', l: 'Data', t: 'date', v: tiso(), req: 1 }, { n: 'account_name', l: 'Conto', t: 'select', o: acc.map(function (a) { return { v: a.name, l: a.name + (E.kindOf(a) === 'cassa' ? ' (cassa)' : '') }; }), v: acc[0] && acc[0].name }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: 0, req: 1 }],
+      openForm('Saldo di un giorno passato', [{ n: 'day', l: 'Data', t: 'date', v: tiso(), req: 1 }, { n: 'account_name', l: 'Conto', t: 'select', o: acc.map(function (a) { return { v: a.name, l: a.name + (E.rawKind(a) === 'cassa' ? ' (cassa)' : '') }; }), v: acc[0] && acc[0].name }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: 0, req: 1 }],
         function (o) {
           var a = acc.filter(function (x) { return x.name === o.account_name; })[0]; if (!a || !o.day || +o.day.slice(0, 4) < 2000) { toast('Data non valida'); return; }
-          db('balance_history').upsert([{ day: o.day, account_id: a.id, account_name: a.name, kind: E.kindOf(a), balance: Number(o.balance) || 0 }], { onConflict: 'day,account_name' }).then(function (r) { ok(r, 'Saldo salvato'); return loadTable('balance_history').then(function () { render(); }); });
+          db('balance_history').upsert([{ day: o.day, account_id: a.id, account_name: a.name, kind: E.rawKind(a), balance: Number(o.balance) || 0 }], { onConflict: 'day,account_name' }).then(function (r) { ok(r, 'Saldo salvato'); return loadTable('balance_history').then(function () { render(); }); });
         });
     },
     delSto: function (el) { if (confirm('Eliminare questo saldo dallo storico?')) remove('balance_history', el.dataset.id); },
     stoCsv: function () {
-      var rows = ['mese;banca;cassa;totale'].concat(stoSeries().map(function (p) { var n = function (v) { return v == null ? '' : String(v.toFixed(2)).replace('.', ','); }; return p.y + '-' + (p.m < 10 ? '0' : '') + p.m + ';' + n(p.banca) + ';' + n(p.cassa) + ';' + n(p.tot); }));
+      var rows = [S.res.separate ? 'mese;banca;cassa;totale' : 'mese;saldo'].concat(stoSeries().map(function (p) { var n = function (v) { return v == null ? '' : String(v.toFixed(2)).replace('.', ','); }; return p.y + '-' + (p.m < 10 ? '0' : '') + p.m + (S.res.separate ? ';' + n(p.banca) + ';' + n(p.cassa) + ';' + n(p.tot) : ';' + n(p.tot)); }));
       var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\ufeff' + rows.join('\n')], { type: 'text/csv' })); a.download = 'storico-saldi.csv'; a.click();
     },
     go: function (el) { S.page = el.dataset.p; if (el.dataset.st) S.f.st = el.dataset.st; render(); window.scrollTo(0, 0); },
@@ -907,8 +939,8 @@ window.ZIMURGO_CONFIG = {
       });
     },
     delW: function (el) { if (confirm('Eliminare questo prelievo?')) remove('withdrawals', el.dataset.id); },
-    newAcc: function () { openForm('Nuovo conto', [{ n: 'name', l: 'Nome', req: 1, full: 1 }, { n: 'kind', l: 'Tipo', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: 'banca' }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: 0, req: 1 }, { n: 'updated_on', l: 'Saldo valido al', t: 'date', v: tiso() }, { n: 'notes', l: 'Note', full: 1 }], function (o) { o.sort = (S.d.accounts || []).length; insert('accounts', [o]); }); },
-    editAcc: function (el) { var a = S.d.accounts.filter(function (x) { return x.id === el.dataset.id; })[0]; openForm('Modifica conto', [{ n: 'name', l: 'Nome', v: a.name, req: 1, full: 1 }, { n: 'kind', l: 'Tipo', t: 'select', o: [{ v: 'banca', l: 'Banca' }, { v: 'cassa', l: 'Cassa contanti' }], v: E.kindOf(a) }, { n: 'balance', l: 'Saldo (€)', t: 'number', v: a.balance, req: 1 }, { n: 'updated_on', l: 'Saldo valido al', t: 'date', v: a.updated_on }, { n: 'notes', l: 'Note', v: a.notes, full: 1 }], function (o) { save('accounts', a.id, o); }, function () { remove('accounts', a.id); }); },
+    newAcc: function () { openForm('Nuovo conto', accFields(null), function (o) { o.sort = (S.d.accounts || []).length; insert('accounts', [o]); }); },
+    editAcc: function (el) { var a = S.d.accounts.filter(function (x) { return x.id === el.dataset.id; })[0]; openForm('Modifica conto', accFields(a), function (o) { save('accounts', a.id, o); }, function () { remove('accounts', a.id); }); },
     delMember: function (el) { if (confirm('Rimuovere l\'accesso a ' + el.dataset.id + '?')) remove('members', el.dataset.id, 'email'); },
     backup: function () {
       var o = { exported_at: new Date().toISOString(), data: {} }; TABLES.forEach(function (t) { o.data[t] = S.d[t]; });
@@ -941,7 +973,7 @@ window.ZIMURGO_CONFIG = {
   }
   document.addEventListener('change', onChg); document.addEventListener('input', onChg);
   document.addEventListener('submit', function (e) {
-    if (e.target.id === 'sf') { e.preventDefault(); var o = {}, fd2 = new FormData(e.target); fd2.forEach(function (v, k) { o[k] = ['buffer', 'orizzonte', 'incasso', 'obiettivo', 'fondo_cassa'].indexOf(k) >= 0 ? Number(v) : v; }); saveSettings(o); }
+    if (e.target.id === 'sf') { e.preventDefault(); var o = {}, fd2 = new FormData(e.target); o.separa_cassa = !!e.target.elements.separa_cassa.checked; fd2.forEach(function (v, k) { o[k] = ['buffer', 'orizzonte', 'incasso', 'obiettivo', 'fondo_cassa'].indexOf(k) >= 0 ? Number(v) : v; }); saveSettings(o); }
     if (e.target.id === 'mf2') { e.preventDefault(); var em = e.target.elements.email.value.trim().toLowerCase(); db('members').insert({ email: em }).then(function (r) { ok(r, 'Accesso aggiunto'); return loadTable('members'); }).then(function () { recompute(); render(); }); }
   });
 
