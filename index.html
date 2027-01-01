@@ -338,7 +338,7 @@ window.ZIMURGO_CONFIG = {
   /* storico saldi: una foto per conto e per giorno (giorno = 'aggiornato il' del conto) */
   var snapBusy = false;
   function snap() {
-    if (snapBusy || !S.sb) return; var H = S.d.balance_history || [], rows = [];
+    if (snapBusy || !S.sb || S.ro) return; var H = S.d.balance_history || [], rows = [];
     (S.d.accounts || []).forEach(function (a) {
       var day = a.updated_on || tiso(), ex = H.filter(function (h) { return h.day === day && h.account_name === a.name; })[0];
       if (!ex || Number(ex.balance) !== Number(a.balance) || ex.kind !== E.rawKind(a)) rows.push({ day: day, account_id: a.id, account_name: a.name, kind: E.rawKind(a), balance: Number(a.balance) || 0 });
@@ -475,8 +475,8 @@ window.ZIMURGO_CONFIG = {
     else if (m90.value < r.buffer) b = '<div class="banner warn">Il saldo' + (r.separate ? ' della banca' : '') + ' scende sotto il buffer di sicurezza (' + eur0(r.buffer) + ') il ' + fd(E.iso(m90.date)) + ': minimo ' + eur(m90.value) + '.</div>';
     else b = '<div class="banner good">Nessun problema di liquidità nei prossimi 90 giorni (minimo ' + eur0(m90.value) + ' il ' + fd(E.iso(m90.date)) + ').</div>';
     var is = r.invSummary, ss = r.schSummary;
-    var k = '<div class="grid kpis">' + (!r.separate ? kpi('Liquidità attuale', eur(r.bankBalance), r.pendingPaid > 0 ? 'inserita ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : 'somma di tutti i conti', '') + kpi('Prelevabile oggi', eur(m.withdrawable), 'orizzonte ' + Math.round(s.orizzonte) + ' giorni, buffer ' + eur0(r.buffer), m.withdrawable > 0 ? 'good' : 'warn') : kpi('Saldo banca oggi', eur(r.bankBalance), r.pendingPaid > 0 ? 'in banca ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : 'in cassa contanti: ' + eur(r.cashBalance), '') +
-      kpi('Prelevabile dalla cassa oggi', eur(r.cash.today), 'solo contanti · orizzonte ' + Math.round(s.orizzonte) + ' giorni' + (r.fondo ? ', fondo cassa ' + eur0(r.fondo) : ''), r.cash.today > 0 ? 'good' : 'warn')) +
+    var k = '<div class="grid kpis">' + (!r.separate ? kpi('Liquidità attuale', eur(r.bankBalance), r.pendingPaid > 0 ? 'inserita ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : 'somma di tutti i conti', '') + kpi('Prelevabile oggi', eur(m.withdrawable), 'orizzonte ' + Math.round(s.orizzonte) + ' giorni, buffer ' + eur0(r.buffer), m.withdrawable > 0 ? 'good' : 'warn') : kpi('Saldo banca oggi', eur(r.bankBalance), r.pendingPaid > 0 ? 'in banca ' + eur0(r.bankReported) + ' − ' + eur0(r.pendingPaid) + ' già pagati' : (S.noPre ? '' : 'in cassa contanti: ' + eur(r.cashBalance)), '') +
+      (S.noPre ? '' : kpi('Prelevabile dalla cassa oggi', eur(r.cash.today), 'solo contanti · orizzonte ' + Math.round(s.orizzonte) + ' giorni' + (r.fondo ? ', fondo cassa ' + eur0(r.fondo) : ''), r.cash.today > 0 ? 'good' : 'warn'))) +
       kpi(r.separate ? 'Saldo banca minimo (90 giorni)' : 'Saldo minimo (90 giorni)', eur(m90.value), 'il ' + fd(E.iso(m90.date)), m90.value < 0 ? 'bad' : (m90.value < r.buffer ? 'warn' : '')) +
       kpi('Fatture da pagare', eur(is.totalDue), is.overdueCount ? '<b style="color:var(--bad)">' + eur(is.overdue) + ' scadute (' + is.overdueCount + ')</b>' : 'nessuna scaduta', '') +
       kpi('Ricorrenti da pagare', eur(ss.total), ss.overdue ? '<b style="color:var(--bad)">' + eur(ss.overdue) + ' scadute</b>' : 'prossimi 30 gg: ' + eur0(ss.in30), '') +
@@ -836,17 +836,19 @@ window.ZIMURGO_CONFIG = {
       '<div class="tools"><input placeholder="Cerca (utente, sezione, fornitore…)" value="' + esc(S.f.lq || '') + '" data-c="lq" style="min-width:260px"><button class="btn" data-a="logReload">Aggiorna</button></div>' +
       '<div class="tw"><table><thead><tr><th>Quando</th><th>Chi</th><th>Sezione</th><th>Azione</th><th>Dettaglio</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
   }
+  var ROLES = [['editor', 'Modifica tutto'], ['viewer', 'Sola lettura'], ['viewer_nopre', 'Sola lettura, senza prelievi soci']];
+  function roleSel(m, self) { return '<select data-c="mrole" data-id="' + esc(m.email) + '"' + (self ? ' disabled' : '') + ' style="max-width:230px">' + ROLES.map(function (r) { return '<option value="' + r[0] + '"' + ((m.role || 'editor') === r[0] ? ' selected' : '') + '>' + r[1] + '</option>'; }).join('') + '</select>'; }
   function pImp() {
     var s = sett(), f = function (n, l, v, t, extra) { return '<label>' + l + '<input name="' + n + '" type="' + (t || 'text') + '" value="' + esc(v) + '"' + (t === 'number' ? ' step="0.01"' : '') + (extra || '') + '></label>'; };
     var days = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
     var users = byKey(S.d.members || [], 'email').map(function (m) {
-      return '<div class="it"><div class="t">' + esc(m.email) + (m.email.toLowerCase() === uid().toLowerCase() ? ' ' + pill('tu', 'acc') : '') + '</div>' + (m.email.toLowerCase() === uid().toLowerCase() ? '' : '<button class="btn sm danger" data-a="delMember" data-id="' + esc(m.email) + '">Rimuovi</button>') + '</div>';
+      return '<div class="it"><div class="t">' + esc(m.email) + (m.email.toLowerCase() === uid().toLowerCase() ? ' ' + pill('tu', 'acc') : '') + '</div>' + roleSel(m, m.email.toLowerCase() === uid().toLowerCase()) + (m.email.toLowerCase() === uid().toLowerCase() ? '' : '<button class="btn sm danger" data-a="delMember" data-id="' + esc(m.email) + '">Rimuovi</button>') + '</div>';
     }).join('');
-    return head('Impostazioni', 'Parametri condivisi: li vede e li modifica chiunque abbia accesso.') +
+    return head('Impostazioni', 'Parametri condivisi. Gli utenti con ruolo "Modifica tutto" possono cambiare tutto; gli altri possono solo consultare.') +
       '<div class="grid cols2"><div class="card"><h2>Parametri</h2><form class="form" id="sf">' + f('nome', 'Nome attività', s.nome) + f('buffer', 'Buffer di sicurezza (€)', s.buffer, 'number') + f('orizzonte', 'Orizzonte prelievi (giorni, max 90)', s.orizzonte, 'number', ' min="1" max="90"') +
       f('incasso', 'Incasso medio giornaliero previsto (€)', s.incasso, 'number') + '<label>Giorno di chiusura<select name="chiusura">' + days.map(function (d) { return '<option' + (d === s.chiusura ? ' selected' : '') + '>' + d + '</option>'; }).join('') + '<option' + (s.chiusura === 'Nessuno' ? ' selected' : '') + '>Nessuno</option></select></label>' +
       '<label class="full" style="flex-direction:row;align-items:center;gap:10px"><input type="checkbox" name="separa_cassa"' + (s.separa_cassa === false || s.separa_cassa === 'false' ? '' : ' checked') + ' style="width:20px;height:20px"> Tieni separati banca e contanti (budget acquisti dalla banca, prelievi soci dalla cassa)</label>' + (S.res.separate ? f('fondo_cassa', 'Fondo cassa da non prelevare (€)', s.fondo_cassa, 'number') : '') + f('obiettivo', 'Obiettivo prelievo a testa, al mese (€)', s.obiettivo, 'number') + f('socio1', 'Nome socio 1', s.socio1) + f('socio2', 'Nome socio 2', s.socio2) + '<div class="full bar"><button class="btn pri">Salva impostazioni</button></div></form></div>' +
-      '<div class="grid"><div class="card"><h2>Utenti con accesso</h2><div class="list">' + users + '</div><form class="tools" id="mf2" style="margin:14px 0 0"><input name="email" type="email" placeholder="email@esempio.it" required style="flex:1"><button class="btn">Aggiungi</button></form><p class="muted" style="margin:8px 0 0">La persona crea il proprio account dalla pagina di accesso usando questa email.</p></div>' +
+      '<div class="grid"><div class="card"><h2>Utenti con accesso</h2><div class="list">' + users + '</div><form class="tools" id="mf2" style="margin:14px 0 0"><input name="email" type="email" placeholder="email@esempio.it" required style="flex:1"><select name="role">' + ROLES.map(function (r) { return '<option value="' + r[0] + '">' + r[1] + '</option>'; }).join('') + '</select><button class="btn">Aggiungi</button></form><p class="muted" style="margin:8px 0 0">La persona crea il proprio account dalla pagina di accesso usando questa email.</p></div>' +
       '<div class="card"><h2>Backup e account</h2><p class="muted" style="margin-top:0">Scarica una copia di tutti i dati in un file.</p><div class="actions"><button class="btn" data-a="backup">Scarica backup (JSON)</button><button class="btn" data-a="logout">Esci (' + esc(uid()) + ')</button></div></div></div></div>';
   }
 
@@ -949,6 +951,7 @@ window.ZIMURGO_CONFIG = {
     logout: function () { S.sb.auth.signOut(); }
   };
   var C = {
+    mrole: function (el) { db('members').update({ role: el.value }).eq('email', el.dataset.id).then(function (r) { ok(r, 'Ruolo aggiornato'); return loadTable('members'); }).then(function () { render(); }); },
     lq: function (el) { S.f.lq = el.value; render(); var i = document.querySelector('[data-c=lq]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } },
     stoR: function (el) { S.sto.range = Number(el.value); render(); },
     fq: function (el) { S.f.q = el.value; render(); },
@@ -961,11 +964,14 @@ window.ZIMURGO_CONFIG = {
     sch: function (el) { if (el.dataset.f === 'paid' && el.checked) { askPaid('scheduled_payments', el.dataset.id); return; } var o = {}; o[el.dataset.f] = el.dataset.f === 'paid' ? el.checked : el.value; save('scheduled_payments', el.dataset.id, o); },
     acc: function (el) { var o = {}; o[el.dataset.f] = el.dataset.f === 'balance' ? Number(el.value) || 0 : (el.value || null); if (el.dataset.f === 'balance') o.updated_on = tiso(); save('accounts', el.dataset.id, o); }
   };
-  root.addEventListener('click', function (e) { var el = e.target.closest('[data-a]'); if (!el || !A[el.dataset.a]) return; e.preventDefault(); A[el.dataset.a](el); });
+  var RO_A = { go: 1, logout: 1, ftab: 1, sapick: 1, range: 1, day: 1, stoCsv: 1, logReload: 1 }, RO_C = { lq: 1, stoR: 1, fq: 1, fst: 1, rall: 1, sim: 1, sa: 1 };
+  function roBlock(name, table) { if (S.ro && !table[name]) { toast('Accesso in sola lettura'); return true; } return false; }
+  root.addEventListener('click', function (e) { var el = e.target.closest('[data-a]'); if (!el || !A[el.dataset.a]) return; e.preventDefault(); if (roBlock(el.dataset.a, RO_A)) return; A[el.dataset.a](el); });
   document.addEventListener('click', function (e) { var el = e.target.closest('#modal [data-a]'); if (el && A[el.dataset.a]) { e.preventDefault(); A[el.dataset.a](el); } });
   var qt;
   function onChg(e) {
     var el = e.target.closest('[data-c]'); if (!el || !C[el.dataset.c]) return;
+    if (S.ro && !RO_C[el.dataset.c]) { if (e.type === 'change') { toast('Accesso in sola lettura'); render(); } return; }
     if (el.dataset.c === 'fq') { if (e.type !== 'input') return; clearTimeout(qt); qt = setTimeout(function () { C.fq(el); }, 220); return; }
     if (e.type === 'input') return;
     if (el.type === 'date' && el.value) { var yr = +el.value.slice(0, 4); if (!(yr >= 2000 && yr <= 2100)) return; }
@@ -974,7 +980,7 @@ window.ZIMURGO_CONFIG = {
   document.addEventListener('change', onChg); document.addEventListener('input', onChg);
   document.addEventListener('submit', function (e) {
     if (e.target.id === 'sf') { e.preventDefault(); var o = {}, fd2 = new FormData(e.target); o.separa_cassa = !!e.target.elements.separa_cassa.checked; fd2.forEach(function (v, k) { o[k] = ['buffer', 'orizzonte', 'incasso', 'obiettivo', 'fondo_cassa'].indexOf(k) >= 0 ? Number(v) : v; }); saveSettings(o); }
-    if (e.target.id === 'mf2') { e.preventDefault(); var em = e.target.elements.email.value.trim().toLowerCase(); db('members').insert({ email: em }).then(function (r) { ok(r, 'Accesso aggiunto'); return loadTable('members'); }).then(function () { recompute(); render(); }); }
+    if (e.target.id === 'mf2') { e.preventDefault(); var em = e.target.elements.email.value.trim().toLowerCase(); db('members').insert({ email: em, role: e.target.elements.role.value }).then(function (r) { ok(r, 'Accesso aggiunto'); return loadTable('members'); }).then(function () { recompute(); render(); }); }
   });
 
   /* ---------- shell, login, avvio ---------- */
@@ -983,8 +989,11 @@ window.ZIMURGO_CONFIG = {
     if (!S.ok) return;
     var y = window.scrollY, ae = document.activeElement, keep = ae && ae.id === 'q' ? ae.selectionStart : null;
     var is = S.res.invSummary, bad = is.overdueCount + is.noDueCount;
-    var nav = PAGES.map(function (p) { return '<button class="nav' + (S.page === p[0] ? ' on' : '') + '" data-a="go" data-p="' + p[0] + '">' + ico(p[2]) + p[1] + (p[0] === 'fatt' && bad ? '<span class="badge">' + bad + '</span>' : '') + '</button>'; }).join('');
-    root.innerHTML = '<div id="app"><aside class="side"><div class="brand"><i>€</i>' + esc(sett().nome) + '</div>' + nav + '<div class="foot"><span class="sync' + (S.online ? '' : ' off') + '" id="sync"></span>' + (S.online ? 'In tempo reale' : 'Offline') + '<br>' + esc(uid()) + '</div></aside><main>' + PAGEFN[S.page]() + '</main></div>';
+    var pgs = PAGES.filter(function (p) { return !(S.ro && p[0] === 'imp') && !(S.noPre && p[0] === 'soci'); });
+    if (!pgs.some(function (p) { return p[0] === S.page; })) S.page = 'home';
+    var nav = pgs.map(function (p) { return '<button class="nav' + (S.page === p[0] ? ' on' : '') + '" data-a="go" data-p="' + p[0] + '">' + ico(p[2]) + p[1] + (p[0] === 'fatt' && bad ? '<span class="badge">' + bad + '</span>' : '') + '</button>'; }).join('');
+    root.innerHTML = '<div id="app"' + (S.ro ? ' class="ro"' : '') + '><aside class="side"><div class="brand"><i>€</i>' + esc(sett().nome) + '</div>' + nav + '<div class="foot"><span class="sync' + (S.online ? '' : ' off') + '" id="sync"></span>' + (S.online ? 'In tempo reale' : 'Offline') + '<br>' + esc(uid()) + (S.ro ? '<br><b>Sola lettura</b>' : '') + '</div></aside><main>' + PAGEFN[S.page]() + '</main></div>';
+    if (S.ro) { root.querySelectorAll('main input[data-c], main select[data-c]').forEach(function (el) { if (!RO_C[el.dataset.c]) el.disabled = true; }); root.querySelectorAll('main [data-a]').forEach(function (el) { if (!RO_A[el.dataset.a]) el.style.display = 'none'; }); }
     window.scrollTo(0, y); if (keep !== null) { var q = document.getElementById('q'); if (q) { q.focus(); q.setSelectionRange(keep, keep); } }
   }
   function authCard(inner) { root.innerHTML = '<div class="login"><div class="card"><div class="brand" style="padding:0"><i>€</i>Zimurgo Cashflow</div>' + inner + '</div></div>'; }
@@ -1003,7 +1012,8 @@ window.ZIMURGO_CONFIG = {
   function start(user) {
     S.user = user; authCard('<h1>Carico i dati…</h1>');
     loadAll().then(function () {
-      var mine = (S.d.members || []).some(function (m) { return m.email.toLowerCase() === (user.email || '').toLowerCase(); });
+      var me = (S.d.members || []).filter(function (m) { return m.email.toLowerCase() === (user.email || '').toLowerCase(); })[0], mine = !!me;
+      S.role = me ? (me.role || 'editor') : 'editor'; S.ro = S.role !== 'editor'; S.noPre = S.role === 'viewer_nopre';
       if (!mine) { S.sb.auth.signOut().then(function () { renderLogin('Questa email non ha ancora l\'accesso: chiedi a un socio di aggiungerla in Impostazioni → Utenti.'); }); return; }
       S.ok = true; recompute(); render(); subscribe(); snap();
     }).catch(function (e) { renderLogin('Errore di collegamento: ' + (e.message || e)); });
